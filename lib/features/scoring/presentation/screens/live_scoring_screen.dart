@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,7 +9,9 @@ import '../../../../core/theme/app_spacing.dart';
 import '../../../../core/updates/app_update_service.dart';
 import '../../../../core/widgets/editorial_components.dart';
 import '../../../../core/widgets/responsive_layout.dart';
+import '../../../auth/domain/app_user.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
+import '../../../matches/data/match_repository.dart';
 import '../../../matches/domain/cricket_match.dart';
 import '../../../matches/presentation/providers/match_providers.dart';
 import '../../../matches/presentation/screens/manage_playing_xi_screen.dart';
@@ -29,7 +33,8 @@ class LiveScoringScreen extends ConsumerStatefulWidget {
   ConsumerState<LiveScoringScreen> createState() => _LiveScoringScreenState();
 }
 
-class _LiveScoringScreenState extends ConsumerState<LiveScoringScreen> {
+class _LiveScoringScreenState extends ConsumerState<LiveScoringScreen>
+    with WidgetsBindingObserver {
   int _activeInnings = 1;
   bool _isRecording = false;
 
@@ -43,15 +48,133 @@ class _LiveScoringScreenState extends ConsumerState<LiveScoringScreen> {
   ExtraType _selectedExtra = ExtraType.none;
   late final AppUpdateService _updateService;
 
+  bool _isClaimingScorer = false;
+  bool _claimGranted = false;
+  bool _claimLockedByOther = false;
+  String? _claimError;
+  String? _claimedForUserId;
+  Timer? _claimRenewTimer;
+  bool _isRenewingClaim = false;
+  bool _releaseDispatched = false;
+  late final MatchRepository _matchRepository;
+
+  static const Duration _claimRenewInterval = Duration(minutes: 10);
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _updateService = ref.read(appUpdateServiceProvider);
+    _matchRepository = ref.read(matchRepositoryProvider);
     _updateService.isLiveScoringActive = true;
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _claimGranted) {
+      _renewClaimSafely();
+      _startClaimRenewTimer();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _claimRenewTimer?.cancel();
+      _claimRenewTimer = null;
+    }
+  }
+
+  void _startClaimRenewTimer() {
+    _claimRenewTimer?.cancel();
+    _claimRenewTimer = Timer.periodic(_claimRenewInterval, (_) {
+      if (mounted && _claimGranted) {
+        _renewClaimSafely();
+      }
+    });
+  }
+
+  Future<void> _renewClaimSafely() async {
+    final uid = _claimedForUserId;
+    if (!_claimGranted || _isRenewingClaim || uid == null) return;
+    _isRenewingClaim = true;
+    try {
+      final renewed = await _matchRepository.renewMatchScorerClaim(
+        matchId: widget.match.id,
+        userId: uid,
+      );
+      if (!mounted) return;
+      if (!renewed) {
+        _claimRenewTimer?.cancel();
+        _claimRenewTimer = null;
+        setState(() {
+          _claimGranted = false;
+          _claimLockedByOther = true;
+          _claimError =
+              'Your scoring claim expired or was handed over. Tap Retry to re-claim.';
+        });
+      }
+    } catch (_) {
+      // Transient network errors should not interrupt active offline scoring.
+    } finally {
+      _isRenewingClaim = false;
+    }
+  }
+
+  Future<void> _ensureScorerClaim(
+    CricketMatch match,
+    AppUser user, {
+    bool force = false,
+  }) async {
+    if (_isClaimingScorer) return;
+    setState(() {
+      _isClaimingScorer = true;
+      _claimError = null;
+      _claimLockedByOther = false;
+      _claimedForUserId = user.uid;
+    });
+
+    try {
+      final result = await _matchRepository.claimMatchScorer(
+        matchId: match.id,
+        userId: user.uid,
+        force: force,
+      );
+      if (!mounted) return;
+      setState(() {
+        _isClaimingScorer = false;
+        _claimGranted = result.claimed;
+        _claimLockedByOther = !result.claimed;
+        _releaseDispatched = false;
+        _claimError = result.claimed
+            ? null
+            : (result.message ??
+                'Another authorised scorer is currently active on this match.');
+      });
+      if (result.claimed) {
+        _startClaimRenewTimer();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isClaimingScorer = false;
+        _claimGranted = false;
+        _claimLockedByOther = false;
+        _claimError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _claimRenewTimer?.cancel();
+    _claimRenewTimer = null;
+    final uid = _claimedForUserId;
+    if (_claimGranted && !_releaseDispatched && uid != null) {
+      _releaseDispatched = true;
+      unawaited(
+        _matchRepository
+            .releaseMatchScorer(matchId: widget.match.id, userId: uid)
+            .catchError((_) => false),
+      );
+    }
     _updateService.isLiveScoringActive = false;
     super.dispose();
   }
@@ -705,6 +828,51 @@ class _LiveScoringScreenState extends ConsumerState<LiveScoringScreen> {
             message:
                 'You are not authorised to score this match. Contact Super Admin AK (#33) to be assigned as scorer.',
           ),
+        ),
+      );
+    }
+
+    if (user != null && _claimedForUserId != user.uid && !_isClaimingScorer) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _claimedForUserId != user.uid && !_isClaimingScorer) {
+          _ensureScorerClaim(currentMatch, user);
+        }
+      });
+    }
+
+    if (!_claimGranted) {
+      return Scaffold(
+        appBar: AppBar(title: Text('Live Scoring • ${currentMatch.opponent}')),
+        body: SafeArea(
+          top: false,
+          child: _isClaimingScorer || _claimedForUserId == null
+              ? const Center(child: CircularProgressIndicator())
+              : Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    ErrorStateView(
+                      message: _claimError ??
+                          'Another authorised scorer is currently active on this match.',
+                      onRetry: user == null
+                          ? null
+                          : () => _ensureScorerClaim(currentMatch, user),
+                    ),
+                    if (user != null &&
+                        user.role.isSuperAdmin &&
+                        _claimLockedByOther) ...[
+                      const SizedBox(height: AppSpacing.sm),
+                      FilledButton.icon(
+                        onPressed: () => _ensureScorerClaim(
+                          currentMatch,
+                          user,
+                          force: true,
+                        ),
+                        icon: const Icon(Icons.admin_panel_settings_outlined),
+                        label: const Text('Force Handover (Admin)'),
+                      ),
+                    ],
+                  ],
+                ),
         ),
       );
     }

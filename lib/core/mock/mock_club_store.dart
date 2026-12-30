@@ -905,6 +905,64 @@ class MockClubStore {
     return ScorerClaimResult(claimed: true, activeScorerUserId: userId);
   }
 
+  Future<bool> renewMatchScorerClaim({
+    required String matchId,
+    required String userId,
+  }) async {
+    final idx = _matches.indexWhere((m) => m.id == matchId);
+    if (idx < 0) return false;
+    final old = _matches[idx];
+    return old.activeScorerUserId == userId;
+  }
+
+  Future<bool> releaseMatchScorer({
+    required String matchId,
+    required String userId,
+  }) async {
+    final idx = _matches.indexWhere((m) => m.id == matchId);
+    if (idx < 0) return false;
+    final old = _matches[idx];
+    if (old.activeScorerUserId != userId) {
+      return false;
+    }
+    _matches[idx] = CricketMatch(
+      id: old.id,
+      title: old.title,
+      opponent: old.opponent,
+      venue: old.venue,
+      matchDate: old.matchDate,
+      format: old.format,
+      overs: old.overs,
+      status: old.status,
+      tossWinner: old.tossWinner,
+      tossDecision: old.tossDecision,
+      resultSummary: old.resultSummary,
+      winnerTeam: old.winnerTeam,
+      margin: old.margin,
+      playerOfTheMatchId: old.playerOfTheMatchId,
+      playerOfTheMatchName: old.playerOfTheMatchName,
+      playingXiIds: old.playingXiIds,
+      substituteIds: old.substituteIds,
+      captainId: old.captainId,
+      wicketkeeperId: old.wicketkeeperId,
+      opponentPlayers: old.opponentPlayers,
+      opponentCaptain: old.opponentCaptain,
+      opponentWicketkeeper: old.opponentWicketkeeper,
+      matchNotes: old.matchNotes,
+      assignedScorerId: old.assignedScorerId,
+      assignedScorerUserId: old.assignedScorerUserId,
+      backupScorerId: old.backupScorerId,
+      backupScorerUserId: old.backupScorerUserId,
+      activeScorerUserId: null,
+      isSampleData: old.isSampleData,
+      createdBy: old.createdBy,
+      createdAt: old.createdAt,
+      updatedAt: DateTime.now(),
+    );
+    _matchesCtrl.add(List.unmodifiable(_matches));
+    return true;
+  }
+
   Future<void> cancelMatch(String matchId) async {
     final idx = _matches.indexWhere((m) => m.id == matchId);
     if (idx < 0) return;

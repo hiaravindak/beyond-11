@@ -153,6 +153,14 @@ class SupabasePlayerRepository implements PlayerRepository {
     });
   }
 
+  /// Normalizes an optional email address, converting `null`, empty, or
+  /// whitespace-only values to `null`, and trimming/lowercasing valid ones.
+  static String? normalizeOptionalEmail(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    return trimmed.toLowerCase();
+  }
+
   @override
   Future<String> createPlayerAccount({
     required String email,
@@ -168,7 +176,7 @@ class SupabasePlayerRepository implements PlayerRepository {
     String? inspiration,
     String? phone,
   }) async {
-    final normalizedEmail = email.trim().toLowerCase();
+    final normalizedEmail = normalizeOptionalEmail(email);
     try {
       final inserted = await client
           .from('players')
@@ -190,11 +198,11 @@ class SupabasePlayerRepository implements PlayerRepository {
 
       final playerId = inserted['id'] as String;
 
-      if (phone != null && phone.trim().isNotEmpty ||
-          normalizedEmail.isNotEmpty) {
+      if ((phone != null && phone.trim().isNotEmpty) ||
+          normalizedEmail != null) {
         await client.from('player_private_contacts').upsert({
           'player_id': playerId,
-          'email': normalizedEmail,
+          'email': ?normalizedEmail,
           if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
         });
       }

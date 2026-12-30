@@ -187,6 +187,30 @@ class SupabaseMatchRepository implements MatchRepository {
   }
 
   @override
+  Future<bool> renewMatchScorerClaim({
+    required String matchId,
+    required String userId,
+  }) async {
+    final res = await client.rpc(
+      'renew_match_scorer_claim',
+      params: {'p_match_id': matchId},
+    );
+    return res == true;
+  }
+
+  @override
+  Future<bool> releaseMatchScorer({
+    required String matchId,
+    required String userId,
+  }) async {
+    final res = await client.rpc(
+      'release_match_scorer',
+      params: {'p_match_id': matchId},
+    );
+    return res == true;
+  }
+
+  @override
   Future<void> cancelMatch(String matchId) async {
     await client
         .from('matches')

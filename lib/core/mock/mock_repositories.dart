@@ -334,6 +334,20 @@ class MockMatchRepository implements MatchRepository {
       );
 
   @override
+  Future<bool> renewMatchScorerClaim({
+    required String matchId,
+    required String userId,
+  }) =>
+      _store.renewMatchScorerClaim(matchId: matchId, userId: userId);
+
+  @override
+  Future<bool> releaseMatchScorer({
+    required String matchId,
+    required String userId,
+  }) =>
+      _store.releaseMatchScorer(matchId: matchId, userId: userId);
+
+  @override
   Future<void> cancelMatch(String matchId) => _store.cancelMatch(matchId);
 }
 

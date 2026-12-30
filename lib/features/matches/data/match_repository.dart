@@ -87,6 +87,16 @@ abstract interface class MatchRepository {
     bool force = false,
   });
 
+  Future<bool> renewMatchScorerClaim({
+    required String matchId,
+    required String userId,
+  });
+
+  Future<bool> releaseMatchScorer({
+    required String matchId,
+    required String userId,
+  });
+
   Future<void> cancelMatch(String matchId);
 }
 
@@ -174,6 +184,20 @@ class UnconfiguredMatchRepository implements MatchRepository {
     bool force = false,
   }) async =>
       const ScorerClaimResult(claimed: true);
+
+  @override
+  Future<bool> renewMatchScorerClaim({
+    required String matchId,
+    required String userId,
+  }) async =>
+      true;
+
+  @override
+  Future<bool> releaseMatchScorer({
+    required String matchId,
+    required String userId,
+  }) async =>
+      true;
 
   @override
   Future<void> cancelMatch(String matchId) async {}

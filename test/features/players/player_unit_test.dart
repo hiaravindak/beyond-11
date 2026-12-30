@@ -1,4 +1,5 @@
 import 'package:beyond_11/features/players/data/player_repository.dart';
+import 'package:beyond_11/features/players/data/supabase_player_repository.dart';
 import 'package:beyond_11/features/players/domain/player_profile.dart';
 import 'package:beyond_11/features/players/domain/profile_edit_request.dart';
 import 'package:beyond_11/features/players/presentation/providers/player_providers.dart';
@@ -150,6 +151,23 @@ void main() {
       expect(
         container.read(filteredPlayersProvider).value?.map((p) => p.id),
         ['1'],
+      );
+    });
+  });
+
+  group('SupabasePlayerRepository.normalizeOptionalEmail', () {
+    test('returns null for null, empty, and whitespace-only values', () {
+      expect(SupabasePlayerRepository.normalizeOptionalEmail(null), isNull);
+      expect(SupabasePlayerRepository.normalizeOptionalEmail(''), isNull);
+      expect(SupabasePlayerRepository.normalizeOptionalEmail('   \t\n '), isNull);
+    });
+
+    test('trims and lowercases valid non-empty email addresses', () {
+      expect(
+        SupabasePlayerRepository.normalizeOptionalEmail(
+          '  Beyond11.Player@Gmail.COM  ',
+        ),
+        'beyond11.player@gmail.com',
       );
     });
   });

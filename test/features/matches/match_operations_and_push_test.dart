@@ -4,14 +4,19 @@ import 'package:beyond_11/core/notifications/push_notification_service.dart';
 import 'package:beyond_11/core/theme/app_theme.dart';
 import 'package:beyond_11/features/auth/presentation/providers/auth_providers.dart';
 import 'package:beyond_11/features/auth/presentation/screens/login_screen.dart';
+import 'package:beyond_11/features/matches/data/match_repository.dart';
 import 'package:beyond_11/features/matches/domain/cricket_match.dart';
+import 'package:beyond_11/features/matches/presentation/providers/match_providers.dart';
 import 'package:beyond_11/features/scoring/domain/delivery_event.dart';
 import 'package:beyond_11/features/scoring/domain/scoring_engine.dart';
 import 'package:beyond_11/features/scoring/presentation/screens/live_scoring_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _MockMatchRepo extends Mock implements MatchRepository {}
 
 void main() {
   group('LoginScreen double-back-to-exit', () {
@@ -195,6 +200,287 @@ void main() {
       // Score stays 11/0, overs advance from 0.3 to 0.4!
       expect(find.text('11/0'), findsOneWidget);
       expect(find.text('(0.4 / 20 Ov)'), findsOneWidget);
+    });
+
+    testWidgets(
+        'LiveScoringScreen claims match once for assigned non-admin scorer, blocks second active scorer, and allows Super Admin forced handover',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final store = MockClubStore(seedSampleData: true);
+      final matches = await tester.runAsync(() => store.watchMatches().first);
+      final liveMatch =
+          matches!.firstWhere((m) => m.status == MatchStatus.live);
+
+      // Assign KANTH (#07) as primary scorer and NAVEE (#14) as backup scorer
+      await tester.runAsync(
+        () => store.assignMatchScorer(
+          matchId: liveMatch.id,
+          assignedScorerId: 'p_kanth_07',
+          assignedScorerUserId: 'u_kanth_07',
+          backupScorerId: 'p_navee_14',
+          backupScorerUserId: 'u_navee_14',
+        ),
+      );
+
+      // 1. Assigned non-admin scorer KANTH (#07) opens LiveScoringScreen -> claims automatically
+      await tester.runAsync(
+        () => store.signInWithPlayer(playerId: 'p_kanth_07', password: 'KANTH07'),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            supabaseReadyProvider.overrideWithValue(false),
+            mockClubStoreProvider.overrideWithValue(store),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: LiveScoringScreen(match: liveMatch),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Scoring console is accessible and activeScorerUserId is now u_kanth_07
+      expect(find.text('11/0'), findsOneWidget);
+      final afterClaim = (await tester.runAsync(() => store.watchMatches().first))!
+          .firstWhere((m) => m.id == liveMatch.id);
+      expect(afterClaim.activeScorerUserId, 'u_kanth_07');
+
+      // Unmount KANTH's local screen first (simulating KANTH holding the
+      // active claim on a separate device), then lock the match as KANTH.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(
+        () => store.claimMatchScorer(
+          matchId: liveMatch.id,
+          userId: 'u_kanth_07',
+        ),
+      );
+      await tester.runAsync(
+        () => store.signInWithPlayer(playerId: 'p_navee_14', password: 'NAVEE14'),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            supabaseReadyProvider.overrideWithValue(false),
+            mockClubStoreProvider.overrideWithValue(store),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: LiveScoringScreen(match: afterClaim),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Another authorised scorer is currently active on this match.'),
+        findsOneWidget,
+      );
+      expect(find.text('Force Handover (Admin)'), findsNothing);
+      expect(find.text('11/0'), findsNothing);
+
+      // 3. Super Admin AK (#33) opens LiveScoringScreen -> sees Force Handover (Admin) and takes over
+      await tester.runAsync(
+        () => store.signInWithPlayer(playerId: 'p_ak_33', password: 'AK33'),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            supabaseReadyProvider.overrideWithValue(false),
+            mockClubStoreProvider.overrideWithValue(store),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: LiveScoringScreen(match: afterClaim),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Force Handover (Admin)'), findsOneWidget);
+      await tester.tap(find.text('Force Handover (Admin)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('11/0'), findsOneWidget);
+      final afterHandover =
+          (await tester.runAsync(() => store.watchMatches().first))!
+              .firstWhere((m) => m.id == liveMatch.id);
+      expect(afterHandover.activeScorerUserId, 'u_ak_33');
+    });
+
+    test('MockClubStore renewMatchScorerClaim & releaseMatchScorer enforce ownership',
+        () async {
+      final store = MockClubStore(seedSampleData: true);
+      final matches = await store.watchMatches().first;
+      final liveMatch = matches.firstWhere((m) => m.status == MatchStatus.live);
+
+      await store.signInWithPlayer(playerId: 'p_ak_33', password: 'AK33');
+      await store.assignMatchScorer(
+        matchId: liveMatch.id,
+        assignedScorerId: 'p_kanth_07',
+        assignedScorerUserId: 'u_kanth_07',
+        backupScorerId: 'p_navee_14',
+        backupScorerUserId: 'u_navee_14',
+      );
+
+      await store.signInWithPlayer(playerId: 'p_kanth_07', password: 'KANTH07');
+      final claim = await store.claimMatchScorer(
+        matchId: liveMatch.id,
+        userId: 'u_kanth_07',
+      );
+      expect(claim.claimed, isTrue);
+
+      // Active scorer renews; non-active scorer cannot renew or release
+      expect(
+        await store.renewMatchScorerClaim(
+          matchId: liveMatch.id,
+          userId: 'u_kanth_07',
+        ),
+        isTrue,
+      );
+      expect(
+        await store.renewMatchScorerClaim(
+          matchId: liveMatch.id,
+          userId: 'u_navee_14',
+        ),
+        isFalse,
+      );
+      expect(
+        await store.releaseMatchScorer(
+          matchId: liveMatch.id,
+          userId: 'u_navee_14',
+        ),
+        isFalse,
+      );
+
+      // Active scorer releases cleanly -> backup scorer can now claim
+      expect(
+        await store.releaseMatchScorer(
+          matchId: liveMatch.id,
+          userId: 'u_kanth_07',
+        ),
+        isTrue,
+      );
+      await store.signInWithPlayer(playerId: 'p_navee_14', password: 'NAVEE14');
+      final backupClaim = await store.claimMatchScorer(
+        matchId: liveMatch.id,
+        userId: 'u_navee_14',
+      );
+      expect(backupClaim.claimed, isTrue);
+    });
+
+    testWidgets(
+        'LiveScoringScreen renews on app resume, recovers from expired claim, tolerates network error, and releases only own claim on exit',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final store = MockClubStore(seedSampleData: true);
+      final matches = await tester.runAsync(() => store.watchMatches().first);
+      final liveMatch =
+          matches!.firstWhere((m) => m.status == MatchStatus.live);
+      await tester.runAsync(
+        () => store.signInWithPlayer(playerId: 'p_ak_33', password: 'AK33'),
+      );
+
+      final mockRepo = _MockMatchRepo();
+      when(() => mockRepo.watchMatch(liveMatch.id))
+          .thenAnswer((_) => Stream.value(liveMatch));
+      when(
+        () => mockRepo.claimMatchScorer(
+          matchId: liveMatch.id,
+          userId: 'u_ak_33',
+          force: false,
+        ),
+      ).thenAnswer(
+        (_) async => const ScorerClaimResult(
+          claimed: true,
+          activeScorerUserId: 'u_ak_33',
+        ),
+      );
+
+      // 1. Transient network error during renewal keeps scoring active
+      when(
+        () => mockRepo.renewMatchScorerClaim(
+          matchId: liveMatch.id,
+          userId: 'u_ak_33',
+        ),
+      ).thenThrow(Exception('Temporary offline'));
+      when(
+        () => mockRepo.releaseMatchScorer(
+          matchId: liveMatch.id,
+          userId: 'u_ak_33',
+        ),
+      ).thenAnswer((_) async => true);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            supabaseReadyProvider.overrideWithValue(false),
+            mockClubStoreProvider.overrideWithValue(store),
+            matchRepositoryProvider.overrideWithValue(mockRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: LiveScoringScreen(match: liveMatch),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('11/0'), findsOneWidget);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('11/0'), findsOneWidget);
+      verify(
+        () => mockRepo.renewMatchScorerClaim(
+          matchId: liveMatch.id,
+          userId: 'u_ak_33',
+        ),
+      ).called(1);
+
+      // 2. Expired claim on resume locks scoring and allows Retry recovery
+      when(
+        () => mockRepo.renewMatchScorerClaim(
+          matchId: liveMatch.id,
+          userId: 'u_ak_33',
+        ),
+      ).thenAnswer((_) async => false);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Your scoring claim expired or was handed over. Tap Retry to re-claim.',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(find.text('11/0'), findsOneWidget);
+
+      // 3. Intentional exit (dispose) releases own claim exactly once
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      verify(
+        () => mockRepo.releaseMatchScorer(
+          matchId: liveMatch.id,
+          userId: 'u_ak_33',
+        ),
+      ).called(1);
     });
 
     test('dot ball is explicitly recorded as DeliveryEvent with shortBadge "•"',
