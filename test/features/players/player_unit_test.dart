@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:beyond_11/core/mock/mock_club_store.dart';
 import 'package:beyond_11/core/storage/storage_url_service.dart';
+import 'package:beyond_11/features/matches/domain/cricket_match.dart';
 import 'package:beyond_11/features/players/data/player_repository.dart';
 import 'package:beyond_11/features/players/data/supabase_player_repository.dart';
 import 'package:beyond_11/features/players/domain/player_profile.dart';
@@ -327,6 +329,88 @@ void main() {
         'Wicketkeeper-Batter',
       );
       verifyNever(() => mockRepo.watchPlayer('p1'));
+    });
+  });
+
+  group('Safe Delete Player (MockClubStore & SupabasePlayerRepository)', () {
+    test('deletes player without historical match records and cleans private/request data', () async {
+      final store = MockClubStore(seedSampleData: false);
+      await store.signInWithPlayer(playerId: 'p_ak_33', password: 'AK33');
+      final newId = await store.createPlayerAccount(
+        email: 'temp@beyond11.com',
+        fullName: 'Temp Player',
+        jerseyName: 'TEMP',
+        jerseyNumber: 99,
+        primaryRole: 'Batter',
+        battingStyle: 'Right Handed',
+        bowlingStyle: 'Does Not Bowl',
+        battingPosition: 'No. 4',
+        phone: '+91 90000 00001',
+      );
+
+      final before = await store.watchPlayers().first;
+      expect(before.any((p) => p.id == newId), isTrue);
+
+      await store.deletePlayer(newId);
+
+      final after = await store.watchPlayers().first;
+      expect(after.any((p) => p.id == newId), isFalse);
+      final contact = await store.watchPrivateContact(newId).first;
+      expect(contact.email, isNull);
+    });
+
+    test('blocks deleting player with historical match records and preserves match/scorecard', () async {
+      final store = MockClubStore(seedSampleData: false);
+      await store.signInWithPlayer(playerId: 'p_ak_33', password: 'AK33');
+      final matchId = await store.createMatch(
+        title: 'Club Friendly',
+        opponent: 'Strikers',
+        venue: 'Turf',
+        matchDate: DateTime(2026, 12, 31, 7, 0),
+        format: MatchFormat.values.first,
+        overs: 20,
+        createdBy: 'u_ak_33',
+        playingXiIds: const ['p_kanth_07'],
+      );
+
+      await expectLater(
+        () => store.deletePlayer('p_kanth_07'),
+        throwsA(
+          isA<PlayerFailure>().having(
+            (e) => e.message,
+            'message',
+            contains('historical match records'),
+          ),
+        ),
+      );
+
+      final matches = await store.watchMatches().first;
+      expect(matches.any((m) => m.id == matchId && m.playingXiIds.contains('p_kanth_07')), isTrue);
+    });
+
+    test('blocks non-admin from deleting players', () async {
+      final store = MockClubStore(seedSampleData: false);
+      await store.signInWithPlayer(playerId: 'p_kanth_07', password: 'KANTH07');
+
+      await expectLater(
+        () => store.deletePlayer('p_hari_01'),
+        throwsA(isA<PlayerFailure>()),
+      );
+    });
+
+    test('SupabasePlayerRepository.deletePlayer calls delete_player_safely RPC', () async {
+      final client = _MockSupabaseClient();
+      final storage = _MockStorageUrlService();
+      when(
+        () => client.rpc('delete_player_safely', params: {'p_player_id': 'p-temp'}),
+      ).thenAnswer((_) => _FakeFilterBuilder((_, _) {}));
+
+      final repo = SupabasePlayerRepository(client: client, storage: storage);
+      await repo.deletePlayer('p-temp');
+
+      verify(
+        () => client.rpc('delete_player_safely', params: {'p_player_id': 'p-temp'}),
+      ).called(1);
     });
   });
 }

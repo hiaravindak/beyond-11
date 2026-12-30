@@ -178,6 +178,9 @@ class MockPlayerRepository implements PlayerRepository {
         publicFields: publicFields,
         privateContactFields: privateContactFields,
       );
+
+  @override
+  Future<void> deletePlayer(String playerId) => _store.deletePlayer(playerId);
 }
 
 class MockMatchRepository implements MatchRepository {

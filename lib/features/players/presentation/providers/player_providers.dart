@@ -225,6 +225,17 @@ class PlayerActionController extends AsyncNotifier<void> {
     });
     return !state.hasError;
   }
+
+  Future<bool> deletePlayer(String playerId) async {
+    state = const AsyncLoading();
+    state = await AsyncValue.guard(() async {
+      await ref.read(playerRepositoryProvider).deletePlayer(playerId);
+      ref.invalidate(playersListProvider);
+      ref.invalidate(allEditRequestsProvider);
+      ref.invalidate(privateContactProvider(playerId));
+    });
+    return !state.hasError;
+  }
 }
 
 final playerActionControllerProvider =

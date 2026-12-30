@@ -417,6 +417,63 @@ class MockClubStore {
     );
   }
 
+  Future<void> deletePlayer(String playerId) async {
+    if (_currentUser?.role != UserRole.superAdmin) {
+      throw const PlayerFailure('Only Super Admin AK can delete players.');
+    }
+    final idx = _players.indexWhere((p) => p.id == playerId);
+    if (idx < 0) throw const PlayerFailure('Player record not found.');
+    final p = _players[idx];
+    if (p.userId != null && p.userId == _currentUser?.uid) {
+      throw const PlayerFailure(
+        'You cannot delete your own Super Admin player profile.',
+      );
+    }
+
+    final hasMatchRef = _matches.any(
+      (m) =>
+          m.playerOfTheMatchId == playerId ||
+          m.assignedScorerId == playerId ||
+          m.backupScorerId == playerId ||
+          m.playingXiIds.contains(playerId) ||
+          m.substituteIds.contains(playerId) ||
+          m.captainId == playerId ||
+          m.wicketkeeperId == playerId,
+    );
+    final hasDeliveryRef = _deliveriesByMatch.values.any(
+      (list) => list.any(
+        (d) =>
+            d.strikerId == playerId ||
+            d.nonStrikerId == playerId ||
+            d.bowlerId == playerId ||
+            d.dismissedBatterId == playerId ||
+            d.fielderId == playerId,
+      ),
+    );
+    if (hasMatchRef ||
+        hasDeliveryRef ||
+        p.totalMatches > 0 ||
+        p.totalRuns > 0 ||
+        p.totalWickets > 0) {
+      throw const PlayerFailure(
+        'This player has historical match records and cannot be permanently deleted. Deactivate the player instead.',
+      );
+    }
+
+    _players = _players.where((item) => item.id != playerId).toList();
+    _privateContacts.remove(playerId);
+    _editRequests.removeWhere((r) => r.playerId == playerId);
+    _contactsCtrl.add(playerId);
+    _editRequestsCtrl.add(List.unmodifiable(_editRequests));
+    _logAudit(
+      action: 'player_deleted',
+      targetId: playerId,
+      targetName: p.displayName,
+      details: 'Permanently deleted player #${p.formattedJerseyNumber}',
+    );
+    _playersCtrl.add(List.unmodifiable(_players));
+  }
+
   Future<void> submitProfileEditRequest({
     required PlayerProfile currentProfile,
     required PrivatePlayerContact currentContact,

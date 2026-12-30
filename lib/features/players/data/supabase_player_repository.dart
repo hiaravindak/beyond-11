@@ -489,4 +489,20 @@ class SupabasePlayerRepository implements PlayerRepository {
       throw PlayerFailure(e.message);
     }
   }
+
+  @override
+  Future<void> deletePlayer(String playerId) async {
+    try {
+      await client.rpc(
+        'delete_player_safely',
+        params: {'p_player_id': playerId},
+      );
+    } on PostgrestException catch (e) {
+      throw PlayerFailure(
+        e.message.isNotEmpty
+            ? e.message
+            : 'Unable to delete player. Please try again.',
+      );
+    }
+  }
 }

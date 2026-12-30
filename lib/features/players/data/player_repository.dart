@@ -60,6 +60,8 @@ abstract interface class PlayerRepository {
     Map<String, dynamic>? privateContactFields,
     Uint8List? photoBytes,
   });
+
+  Future<void> deletePlayer(String playerId);
 }
 
 class UnconfiguredPlayerRepository implements PlayerRepository {
@@ -137,6 +139,11 @@ class UnconfiguredPlayerRepository implements PlayerRepository {
     Map<String, dynamic>? privateContactFields,
     Uint8List? photoBytes,
   }) async {
+    throw const PlayerFailure('Supabase is not configured.');
+  }
+
+  @override
+  Future<void> deletePlayer(String playerId) async {
     throw const PlayerFailure('Supabase is not configured.');
   }
 }

@@ -163,6 +163,19 @@ class PlayerDetailScreen extends ConsumerWidget {
                         icon: const Icon(Icons.edit_outlined),
                         label: const Text('Edit Player Record (Admin)'),
                       ),
+                      if (!isOwner) ...[
+                        const SizedBox(height: AppSpacing.xs),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.error,
+                            side: const BorderSide(color: AppColors.error),
+                          ),
+                          onPressed: () =>
+                              _confirmAndDeletePlayer(context, ref, player),
+                          icon: const Icon(Icons.delete_forever_outlined),
+                          label: const Text('Delete Player'),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -349,6 +362,68 @@ class PlayerDetailScreen extends ConsumerWidget {
       appBar: AppBar(title: const Text('Player Profile')),
       body: wrappedBody,
     );
+  }
+
+  Future<void> _confirmAndDeletePlayer(
+    BuildContext context,
+    WidgetRef ref,
+    PlayerProfile player,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete ${player.displayName}?'),
+        content: Text(
+          'Permanently delete ${player.displayName} (#${player.formattedJerseyNumber})? '
+          'This removes their profile, private contact details, and pending edit requests. '
+          'Players with historical match records cannot be deleted.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.error),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete Player'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final ok = await ref
+        .read(playerActionControllerProvider.notifier)
+        .deletePlayer(player.id);
+    if (!context.mounted) return;
+
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${player.displayName} permanently deleted.'),
+        ),
+      );
+      if (!embedded && Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    } else {
+      final errMsg = ref.read(playerActionControllerProvider).error?.toString() ??
+          'Unable to delete player.';
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Cannot Delete Player'),
+          content: Text(errMsg),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    }
   }
 }
 

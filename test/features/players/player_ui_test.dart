@@ -438,4 +438,107 @@ void main() {
     verify(() => mockPlayerRepo.setPlayerAccess(uid: 'p2', isActive: false))
         .called(1);
   });
+
+  testWidgets(
+      'PlayerDetailScreen shows Delete Player only to Super Admin and handles confirmation/rejection',
+      (tester) async {
+    const admin = AppUser(
+      uid: 'u_ak',
+      email: 'ak@beyond11.com',
+      displayName: 'AK',
+      role: UserRole.superAdmin,
+      jerseyNumber: 33,
+    );
+    const player = PlayerProfile(
+      id: 'p2',
+      userId: 'u2',
+      fullName: 'Vikram',
+      jerseyName: 'VIK',
+      jerseyNumber: 7,
+      primaryRole: 'Batter',
+      battingStyle: 'Right Handed',
+      bowlingStyle: 'Does Not Bowl',
+      battingPosition: 'No. 4',
+    );
+
+    when(() => mockAuthRepo.authStateChanges())
+        .thenAnswer((_) => Stream.value(admin));
+    when(() => mockPlayerRepo.watchPlayers())
+        .thenAnswer((_) => Stream.value(const [player]));
+    when(() => mockPlayerRepo.watchPrivateContact('p2'))
+        .thenAnswer((_) => Stream.value(const PrivatePlayerContact()));
+    when(() => mockPlayerRepo.deletePlayer('p2')).thenAnswer((_) async {});
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(mockAuthRepo),
+          playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const PlayerDetailScreen(playerId: 'p2'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Delete Player'), findsOneWidget);
+    await tester.tap(find.text('Delete Player'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Delete Vikram?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    verifyNever(() => mockPlayerRepo.deletePlayer('p2'));
+
+    await tester.tap(find.text('Delete Player'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete Player'));
+    await tester.pumpAndSettle();
+
+    verify(() => mockPlayerRepo.deletePlayer('p2')).called(1);
+  });
+
+  testWidgets('Normal player does not see Delete Player button', (tester) async {
+    const normalPlayer = AppUser(
+      uid: 'u_other',
+      email: 'other@beyond11.com',
+      displayName: 'Other',
+      role: UserRole.player,
+      jerseyNumber: 12,
+    );
+    const player = PlayerProfile(
+      id: 'p2',
+      userId: 'u2',
+      fullName: 'Vikram',
+      jerseyName: 'VIK',
+      jerseyNumber: 7,
+      primaryRole: 'Batter',
+      battingStyle: 'Right Handed',
+      bowlingStyle: 'Does Not Bowl',
+      battingPosition: 'No. 4',
+    );
+
+    when(() => mockAuthRepo.authStateChanges())
+        .thenAnswer((_) => Stream.value(normalPlayer));
+    when(() => mockPlayerRepo.watchPlayers())
+        .thenAnswer((_) => Stream.value(const [player]));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(mockAuthRepo),
+          playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const PlayerDetailScreen(playerId: 'p2'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Delete Player'), findsNothing);
+  });
 }
