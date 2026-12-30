@@ -1,12 +1,12 @@
 {
-  "latestVersionName": "1.0.3",
-  "latestVersionCode": 4,
+  "latestVersionName": "1.0.4",
+  "latestVersionCode": 5,
   "minSupportedVersionCode": 1,
   "mandatory": false,
   "mandatoryReason": "",
-  "apkUrl": "https://github.com/hiaravindak/beyond-11/releases/download/v1.0.3/beyond11-v1.0.3-release.apk",
-  "releaseNotes": "BEYOND 11 v1.0.3: Fixed Priority 0 Primary Role update (removed invalid is_super_admin column from players updates), added Android high-importance NotificationChannel creation, unified Player & Admin profile dropdowns with Review Proposed Changes summary, and verified 118/118 tests.",
-  "publishedAt": "2026-12-30T23:05:00Z",
+  "apkUrl": "https://github.com/hiaravindak/beyond-11/releases/download/v1.0.4/beyond11-v1.0.4-release.apk",
+  "releaseNotes": "BEYOND 11 v1.0.4: Added Super Admin Safe Delete Player with mandatory historical-record protection, alongside v1.0.3 Primary Role fixes, unified profile UX, and notification improvements.",
+  "publishedAt": "2026-12-30T23:52:00Z",
   "iosTestFlightUrl": "",
   "iosAppStoreUrl": ""
 }
