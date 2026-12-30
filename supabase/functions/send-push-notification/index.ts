@@ -482,9 +482,30 @@ if (import.meta.main) {
         return jsonResponse(500, { error: 'Failed to load device tokens' });
       }
 
-      // 2. Filter by user notification_preferences (fail-closed; skipped for admin_alert)
-      const prefCol = PREFERENCE_COLUMN[payload.type];
+      // 2. Exclude inactive/disabled users so they never receive push notifications
       let allowedTokens = tokens ?? [];
+      if (allowedTokens.length > 0) {
+        const candidateUserIds = [
+          ...new Set(allowedTokens.map((t) => t.user_id)),
+        ];
+        const { data: activeUsers, error: activeUserErr } = await supabase
+          .from('users')
+          .select('id')
+          .eq('is_active', true)
+          .in('id', candidateUserIds);
+
+        if (activeUserErr) {
+          return jsonResponse(500, { error: 'Failed to verify active recipients' });
+        }
+
+        const activeUserSet = new Set(
+          (activeUsers ?? []).map((u: Record<string, unknown>) => u.id as string),
+        );
+        allowedTokens = allowedTokens.filter((t) => activeUserSet.has(t.user_id));
+      }
+
+      // 3. Filter by user notification_preferences (fail-closed; skipped for admin_alert)
+      const prefCol = PREFERENCE_COLUMN[payload.type];
 
       if (prefCol && allowedTokens.length > 0) {
         const userIds = [...new Set(allowedTokens.map((t) => t.user_id))];

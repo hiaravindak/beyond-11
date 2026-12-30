@@ -26,9 +26,19 @@ final playersListProvider = StreamProvider<List<PlayerProfile>>((ref) {
   return ref.watch(playerRepositoryProvider).watchPlayers();
 });
 
-final playerDetailProvider =
+final _playerByIdStreamProvider =
     StreamProvider.family<PlayerProfile?, String>((ref, playerId) {
   return ref.watch(playerRepositoryProvider).watchPlayer(playerId);
+});
+
+final playerDetailProvider =
+    Provider.family<AsyncValue<PlayerProfile?>, String>((ref, playerId) {
+  final listAsync = ref.watch(playersListProvider);
+  final fromList = listAsync.value?.where((p) => p.id == playerId).firstOrNull;
+  if (fromList != null) {
+    return AsyncValue.data(fromList);
+  }
+  return ref.watch(_playerByIdStreamProvider(playerId));
 });
 
 /// Resolves the authenticated user's linked [PlayerProfile] by `userId == uid`.
@@ -93,7 +103,7 @@ final filteredPlayersProvider = Provider<AsyncValue<List<PlayerProfile>>>((ref) 
   return playersAsync.whenData((players) {
     return players.where((p) {
       final matchesRole =
-          roleFilter == 'All' || p.primaryRole.toLowerCase() == roleFilter.toLowerCase();
+          PlayerProfileOptions.matchesRoleFilter(p.primaryRole, roleFilter);
       final matchesQuery = query.isEmpty ||
           p.fullName.toLowerCase().contains(query) ||
           p.jerseyName.toLowerCase().contains(query) ||
@@ -158,6 +168,7 @@ class PlayerActionController extends AsyncNotifier<void> {
             inspiration: inspiration,
             phone: phone,
           );
+      ref.invalidate(playersListProvider);
     });
     return !state.hasError;
   }
@@ -171,6 +182,7 @@ class PlayerActionController extends AsyncNotifier<void> {
       await ref
           .read(playerRepositoryProvider)
           .setPlayerAccess(uid: uid, isActive: isActive);
+      ref.invalidate(playersListProvider);
     });
     return !state.hasError;
   }
@@ -187,6 +199,9 @@ class PlayerActionController extends AsyncNotifier<void> {
             decision: decision,
             rejectionReason: rejectionReason,
           );
+      ref.invalidate(playersListProvider);
+      ref.invalidate(allEditRequestsProvider);
+      ref.invalidate(auditLogsProvider);
     });
     return !state.hasError;
   }
@@ -205,6 +220,8 @@ class PlayerActionController extends AsyncNotifier<void> {
             privateContactFields: privateContactFields,
             photoBytes: photoBytes,
           );
+      ref.invalidate(playersListProvider);
+      ref.invalidate(privateContactProvider(playerId));
     });
     return !state.hasError;
   }

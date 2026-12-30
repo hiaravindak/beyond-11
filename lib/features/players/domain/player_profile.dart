@@ -41,6 +41,28 @@ abstract final class PlayerProfileOptions {
     if (trimmed.isEmpty || base.contains(trimmed)) return base;
     return [trimmed, ...base];
   }
+
+  /// Normalizes spacing/hyphenation variants such as "Wicket Keeper Batter"
+  /// to the canonical label "Wicketkeeper-Batter".
+  static String normalizePrimaryRole(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return 'All-Rounder';
+    final compact = trimmed.toLowerCase().replaceAll(RegExp(r'[\s\-_]+'), '');
+    return switch (compact) {
+      'batter' => 'Batter',
+      'bowler' => 'Bowler',
+      'allrounder' => 'All-Rounder',
+      'wicketkeeperbatter' => 'Wicketkeeper-Batter',
+      'wicketkeeper' => 'Wicketkeeper',
+      _ => trimmed,
+    };
+  }
+
+  static bool matchesRoleFilter(String playerRole, String filterRole) {
+    if (filterRole == 'All') return true;
+    return normalizePrimaryRole(playerRole).toLowerCase() ==
+        normalizePrimaryRole(filterRole).toLowerCase();
+  }
 }
 
 /// Publicly visible BEYOND 11 player profile and aggregated match statistics.
@@ -125,7 +147,9 @@ class PlayerProfile {
       jerseyName: row['jersey_name'] as String? ??
           (row['full_name'] as String? ?? 'Player'),
       jerseyNumber: (row['jersey_number'] as num?)?.toInt() ?? 0,
-      primaryRole: row['primary_role'] as String? ?? 'All-Rounder',
+      primaryRole: PlayerProfileOptions.normalizePrimaryRole(
+        row['primary_role'] as String? ?? 'All-Rounder',
+      ),
       battingStyle: row['batting_style'] as String? ?? 'Right Handed',
       bowlingStyle: row['bowling_style'] as String? ?? 'Right-arm Medium',
       battingPosition: row['batting_position'] as String? ?? 'Middle Order',

@@ -44,11 +44,16 @@ class PlayerDetailScreen extends ConsumerWidget {
         final isOwner = player.isOwnedBy(currentUser?.uid);
         final canSeePrivateContact = isOwner || isAdmin;
 
+        // Pre-subscribe at the top of build so scrolling to the bottom of the
+        // profile never creates late stream subscriptions or repeated loading.
         final contactAsync = canSeePrivateContact
             ? ref.watch(privateContactProvider(playerId))
             : const AsyncValue<PrivatePlayerContact>.data(
                 PrivatePlayerContact(),
               );
+        final myRequestsAsync = isOwner
+            ? ref.watch(myEditRequestsProvider(playerId))
+            : const AsyncValue<List<ProfileEditRequest>>.data([]);
 
         return ListView(
           padding: const EdgeInsets.all(AppSpacing.md),
@@ -105,6 +110,32 @@ class PlayerDetailScreen extends ConsumerWidget {
                             Switch(
                               value: player.isActive,
                               onChanged: (val) async {
+                                if (!val) {
+                                  final confirm = await showDialog<bool>(
+                                    context: context,
+                                    builder: (ctx) => AlertDialog(
+                                      title: const Text('Deactivate Player?'),
+                                      content: Text(
+                                        'Deactivating ${player.displayName} prevents them from signing in or being selected for new Playing XIs. Historical match statistics are preserved.',
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () =>
+                                              Navigator.of(ctx).pop(false),
+                                          child: const Text('Cancel'),
+                                        ),
+                                        FilledButton(
+                                          onPressed: () =>
+                                              Navigator.of(ctx).pop(true),
+                                          child: const Text('Deactivate'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (confirm != true || !context.mounted) {
+                                    return;
+                                  }
+                                }
                                 await ref
                                     .read(playerActionControllerProvider.notifier)
                                     .setPlayerAccess(
@@ -243,21 +274,20 @@ class PlayerDetailScreen extends ConsumerWidget {
 
             if (canSeePrivateContact) ...[
               const SizedBox(height: AppSpacing.md),
-              contactAsync.when(
-                loading: () => const LinearProgressIndicator(),
-                error: (_, _) => const SizedBox.shrink(),
-                data: (contact) => _SectionCard(
+              if (contactAsync.isLoading && !contactAsync.hasValue)
+                const LinearProgressIndicator()
+              else if (contactAsync.hasValue)
+                _SectionCard(
                   title: 'Private Contact Information',
                   children: [
-                    _InfoRow('Email', contact.email ?? 'Pending'),
-                    _InfoRow('Phone', contact.phone ?? 'Pending'),
+                    _InfoRow('Email', contactAsync.value!.email ?? 'Pending'),
+                    _InfoRow('Phone', contactAsync.value!.phone ?? 'Pending'),
                     _InfoRow(
                       'Emergency Contact',
-                      contact.emergencyContact ?? 'Not set',
+                      contactAsync.value!.emergencyContact ?? 'Not set',
                     ),
                   ],
                 ),
-              ),
             ],
 
             if (isOwner) ...[
@@ -301,7 +331,7 @@ class PlayerDetailScreen extends ConsumerWidget {
                 ],
               ),
               const SizedBox(height: AppSpacing.md),
-              _MyEditRequestsSection(playerId: player.id),
+              _MyEditRequestsSection(requestsAsync: myRequestsAsync),
             ],
           ],
         );
@@ -450,13 +480,12 @@ class _InfoRow extends StatelessWidget {
   }
 }
 
-class _MyEditRequestsSection extends ConsumerWidget {
-  const _MyEditRequestsSection({required this.playerId});
-  final String playerId;
+class _MyEditRequestsSection extends StatelessWidget {
+  const _MyEditRequestsSection({required this.requestsAsync});
+  final AsyncValue<List<ProfileEditRequest>> requestsAsync;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final requestsAsync = ref.watch(myEditRequestsProvider(playerId));
+  Widget build(BuildContext context) {
     return requestsAsync.when(
       loading: () => const SizedBox.shrink(),
       error: (_, _) => const SizedBox.shrink(),

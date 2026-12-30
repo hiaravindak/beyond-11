@@ -14,6 +14,8 @@ import '../../../announcements/presentation/screens/announcements_screen.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../../matches/presentation/providers/match_providers.dart';
 import '../../../matches/presentation/screens/match_detail_screen.dart';
+import '../../../players/presentation/providers/player_providers.dart';
+import '../../../players/presentation/screens/player_detail_screen.dart';
 import '../../../scoring/presentation/screens/match_scorecard_screen.dart';
 import '../providers/notification_providers.dart';
 
@@ -217,6 +219,12 @@ class NotificationsScreen extends ConsumerWidget {
                 builder: (_) => MatchScorecardScreen(match: match),
               ),
             );
+          } else {
+            nav.push(
+              MaterialPageRoute<void>(
+                builder: (_) => MatchDetailScreen(matchId: tap.referenceId!),
+              ),
+            );
           }
         }
       case NotificationDestination.announcements:
@@ -232,6 +240,14 @@ class NotificationsScreen extends ConsumerWidget {
           ),
         );
       case NotificationDestination.profile:
+        final currentPlayer = ref.read(currentPlayerProfileProvider).value;
+        if (currentPlayer != null) {
+          nav.push(
+            MaterialPageRoute<void>(
+              builder: (_) => PlayerDetailScreen(playerId: currentPlayer.id),
+            ),
+          );
+        }
       case NotificationDestination.notificationsCenter:
         break;
     }

@@ -82,14 +82,57 @@ class SupabaseMatchRepository implements MatchRepository {
         .select('id')
         .single();
     final matchId = row['id'] as String;
+    final matchTitle = 'New Match Scheduled: ${title.trim()}';
+    final matchBody =
+        'BEYOND 11 vs ${opponent.trim()} at ${venue.trim()} ($overs overs).';
+
+    try {
+      final users = await client
+          .from('users')
+          .select('id')
+          .eq('is_active', true);
+      final activeIds = (users as List<dynamic>)
+          .map((u) => u['id'] as String?)
+          .whereType<String>()
+          .toList();
+
+      if (activeIds.isNotEmpty) {
+        final prefs = await client
+            .from('notification_preferences')
+            .select('user_id, match_scheduled')
+            .inFilter('user_id', activeIds);
+        final optedOut = (prefs as List<dynamic>)
+            .where((p) => p['match_scheduled'] == false)
+            .map((p) => p['user_id'] as String?)
+            .whereType<String>()
+            .toSet();
+
+        final rows = activeIds
+            .where((uid) => !optedOut.contains(uid))
+            .map(
+              (uid) => {
+                'recipient_user_id': uid,
+                'title': matchTitle,
+                'body': matchBody,
+                'type': 'match_scheduled',
+                'reference_id': matchId,
+                'is_read': false,
+              },
+            )
+            .toList();
+        if (rows.isNotEmpty) {
+          await client.from('notifications').insert(rows);
+        }
+      }
+    } catch (_) {}
+
     try {
       await client.functions.invoke(
         'send-push-notification',
         body: {
           'type': 'match_scheduled',
-          'title': 'New Match Scheduled: ${title.trim()}',
-          'body':
-              'BEYOND 11 vs ${opponent.trim()} at ${venue.trim()} ($overs overs).',
+          'title': matchTitle,
+          'body': matchBody,
           'reference_id': matchId,
         },
       );

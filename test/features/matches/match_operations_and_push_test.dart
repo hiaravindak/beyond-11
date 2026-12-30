@@ -15,6 +15,10 @@ import 'package:beyond_11/features/players/domain/player_profile.dart';
 import 'package:beyond_11/features/matches/data/match_repository.dart';
 import 'package:beyond_11/features/matches/domain/cricket_match.dart';
 import 'package:beyond_11/features/matches/presentation/providers/match_providers.dart';
+import 'package:beyond_11/features/notifications/data/notification_repository.dart';
+import 'package:beyond_11/features/notifications/domain/app_notification.dart';
+import 'package:beyond_11/features/notifications/presentation/providers/notification_providers.dart';
+import 'package:beyond_11/features/notifications/presentation/screens/notifications_screen.dart';
 import 'package:beyond_11/features/scoring/domain/delivery_event.dart';
 import 'package:beyond_11/features/scoring/domain/scoring_engine.dart';
 import 'package:beyond_11/features/scoring/presentation/screens/live_scoring_screen.dart';
@@ -63,6 +67,9 @@ class _FakeFcmAdapter implements FcmMessagingAdapter {
     await onOpenedAppCtrl.close();
   }
 }
+
+class _MockNotificationRepository extends Mock
+    implements NotificationRepository {}
 
 void main() {
   group('LoginScreen double-back-to-exit', () {
@@ -816,6 +823,79 @@ void main() {
       await repo.markAllAsRead(recipientUid);
       final after = await repo.watchUserNotifications(recipientUid).first;
       expect(after.every((n) => n.isRead), isTrue);
+    });
+
+    test('resolveNotificationDestination handles all types and missing referenceId safely', () {
+      expect(
+        resolveNotificationDestination(type: 'match_scheduled', referenceId: 'm1'),
+        (destination: NotificationDestination.matchDetail, referenceId: 'm1'),
+      );
+      expect(
+        resolveNotificationDestination(type: 'match_scheduled', referenceId: null),
+        (destination: NotificationDestination.notificationsCenter, referenceId: null),
+      );
+      expect(
+        resolveNotificationDestination(type: 'match_result', referenceId: 'm2'),
+        (destination: NotificationDestination.matchScorecard, referenceId: 'm2'),
+      );
+      expect(
+        resolveNotificationDestination(type: 'announcement', referenceId: 'a1'),
+        (destination: NotificationDestination.announcements, referenceId: 'a1'),
+      );
+      expect(
+        resolveNotificationDestination(type: 'profile_review', referenceId: 'r1'),
+        (destination: NotificationDestination.profile, referenceId: 'r1'),
+      );
+    });
+
+    testWidgets('NotificationsScreen shows unread count, Mark all read, and taps mark read',
+        (tester) async {
+      final mockRepo = _MockNotificationRepository();
+      const user = AppUser(
+        uid: 'u_ak_33',
+        email: 'ak@beyond11.com',
+        displayName: 'AK',
+        role: UserRole.superAdmin,
+        jerseyNumber: 33,
+      );
+
+      when(() => mockRepo.watchUserNotifications('u_ak_33')).thenAnswer(
+        (_) => Stream.value([
+          AppNotification(
+            id: 'n1',
+            recipientId: user.uid,
+            title: 'New Match Scheduled',
+            body: 'BEYOND 11 vs Strikers',
+            type: 'match_scheduled',
+            requestId: 'm_1',
+            isRead: false,
+            createdAt: DateTime(2026, 12, 30, 10, 0),
+          ),
+        ]),
+      );
+      when(() => mockRepo.markAllAsRead('u_ak_33')).thenAnswer((_) async {});
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authStateProvider.overrideWith((_) => Stream.value(user)),
+            notificationRepositoryProvider.overrideWithValue(mockRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: const NotificationsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('New Match Scheduled'), findsOneWidget);
+      expect(find.text('Mark all read'), findsOneWidget);
+
+      await tester.tap(find.text('Mark all read'));
+      await tester.pumpAndSettle();
+
+      verify(() => mockRepo.markAllAsRead('u_ak_33')).called(1);
     });
   });
 }

@@ -21,6 +21,8 @@ import 'features/matches/presentation/providers/match_providers.dart';
 import 'features/matches/presentation/screens/match_detail_screen.dart';
 import 'features/notifications/presentation/providers/notification_providers.dart';
 import 'features/notifications/presentation/screens/notifications_screen.dart';
+import 'features/players/presentation/providers/player_providers.dart';
+import 'features/players/presentation/screens/player_detail_screen.dart';
 import 'features/scoring/presentation/screens/match_scorecard_screen.dart';
 
 @pragma('vm:entry-point')
@@ -105,6 +107,15 @@ class Beyond11App extends ConsumerWidget {
         );
         return;
       case NotificationDestination.profile:
+        final currentPlayer = ref.read(currentPlayerProfileProvider).value;
+        if (currentPlayer != null) {
+          nav.push(
+            MaterialPageRoute<void>(
+              builder: (_) => PlayerDetailScreen(playerId: currentPlayer.id),
+            ),
+          );
+          return;
+        }
       case NotificationDestination.notificationsCenter:
         break;
     }

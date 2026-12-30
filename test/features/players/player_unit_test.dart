@@ -264,5 +264,69 @@ void main() {
         throwsA(isA<PlayerFailure>()),
       );
     });
+
+    test('normalizes Wicket Keeper Batter variants and syncs playerDetailProvider with playersListProvider', () async {
+      expect(
+        PlayerProfileOptions.normalizePrimaryRole('Wicket Keeper Batter'),
+        'Wicketkeeper-Batter',
+      );
+      expect(
+        PlayerProfileOptions.matchesRoleFilter(
+          'Wicket Keeper Batter',
+          'Wicketkeeper-Batter',
+        ),
+        isTrue,
+      );
+
+      final mockRepo = MockPlayerRepository();
+      final ctrl = StreamController<List<PlayerProfile>>.broadcast();
+      addTearDown(ctrl.close);
+
+      when(() => mockRepo.watchPlayers()).thenAnswer((_) => ctrl.stream);
+
+      final container = ProviderContainer(
+        overrides: [playerRepositoryProvider.overrideWithValue(mockRepo)],
+      );
+      addTearDown(container.dispose);
+
+      container.listen(playersListProvider, (_, _) {});
+
+      ctrl.add(const [
+        PlayerProfile(
+          id: 'p1',
+          fullName: 'Hari',
+          jerseyName: 'HARI',
+          jerseyNumber: 1,
+          primaryRole: 'Batter',
+          battingStyle: 'Right Handed',
+          bowlingStyle: 'Does Not Bowl',
+          battingPosition: 'Opener',
+        ),
+      ]);
+      await container.read(playersListProvider.future);
+      container.listen(playerDetailProvider('p1'), (_, _) {});
+      expect(container.read(playerDetailProvider('p1')).value?.primaryRole, 'Batter');
+
+      // Simulate Realtime update from Supabase across devices
+      ctrl.add(const [
+        PlayerProfile(
+          id: 'p1',
+          fullName: 'Hari',
+          jerseyName: 'HARI',
+          jerseyNumber: 1,
+          primaryRole: 'Wicketkeeper-Batter',
+          battingStyle: 'Right Handed',
+          bowlingStyle: 'Does Not Bowl',
+          battingPosition: 'Opener',
+        ),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(
+        container.read(playerDetailProvider('p1')).value?.primaryRole,
+        'Wicketkeeper-Batter',
+      );
+      verifyNever(() => mockRepo.watchPlayer('p1'));
+    });
   });
 }

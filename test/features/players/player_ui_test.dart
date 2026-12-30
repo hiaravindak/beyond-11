@@ -291,4 +291,151 @@ void main() {
       ),
     ).called(1);
   });
+
+  testWidgets(
+      'PlayerDetailScreen does not repeatedly reload when scrolling down and back up',
+      (tester) async {
+    const owner = AppUser(
+      uid: 'u2',
+      email: 'vikram@beyond11.com',
+      displayName: 'Vikram',
+      role: UserRole.player,
+      jerseyNumber: 7,
+    );
+    const player = PlayerProfile(
+      id: 'p2',
+      userId: 'u2',
+      fullName: 'Vikram',
+      jerseyName: 'VIK',
+      jerseyNumber: 7,
+      primaryRole: 'Wicketkeeper-Batter',
+      battingStyle: 'Right Handed',
+      bowlingStyle: 'Does Not Bowl',
+      battingPosition: 'No. 4',
+      dateOfBirth: '1999-05-10',
+      inspiration: 'MS Dhoni',
+    );
+
+    when(() => mockAuthRepo.authStateChanges())
+        .thenAnswer((_) => Stream.value(owner));
+    when(() => mockPlayerRepo.watchPlayers())
+        .thenAnswer((_) => Stream.value(const [player]));
+    when(() => mockPlayerRepo.watchPrivateContact('p2')).thenAnswer(
+      (_) => Stream.value(
+        const PrivatePlayerContact(
+          email: 'vikram@beyond11.com',
+          phone: '+91 90000 00000',
+        ),
+      ),
+    );
+    when(() => mockPlayerRepo.watchPlayerEditRequests('p2')).thenAnswer(
+      (_) => Stream.value([
+        ProfileEditRequest(
+          id: 'req-1',
+          playerId: 'p2',
+          playerName: 'Vikram',
+          previousValues: const {'primaryRole': 'Batter'},
+          changes: const {'primaryRole': 'Wicketkeeper-Batter'},
+          status: EditRequestStatus.approved,
+          submittedAt: DateTime(2026, 12, 29),
+        ),
+      ]),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(mockAuthRepo),
+          playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const PlayerDetailScreen(playerId: 'p2'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Scroll to bottom, back up, and back down again.
+    await tester.scrollUntilVisible(
+      find.text('My Profile Edit Requests'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, 800));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('My Profile Edit Requests'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('My Profile Edit Requests'), findsOneWidget);
+    verify(() => mockPlayerRepo.watchPrivateContact('p2')).called(1);
+    verify(() => mockPlayerRepo.watchPlayerEditRequests('p2')).called(1);
+  });
+
+  testWidgets(
+      'PlayerDetailScreen confirms before deactivating player as Super Admin',
+      (tester) async {
+    const admin = AppUser(
+      uid: 'u_ak',
+      email: 'ak@beyond11.com',
+      displayName: 'AK',
+      role: UserRole.superAdmin,
+      jerseyNumber: 33,
+    );
+    const player = PlayerProfile(
+      id: 'p2',
+      userId: 'u2',
+      fullName: 'Vikram',
+      jerseyName: 'VIK',
+      jerseyNumber: 7,
+      primaryRole: 'Batter',
+      battingStyle: 'Right Handed',
+      bowlingStyle: 'Does Not Bowl',
+      battingPosition: 'No. 4',
+      isActive: true,
+    );
+
+    when(() => mockAuthRepo.authStateChanges())
+        .thenAnswer((_) => Stream.value(admin));
+    when(() => mockPlayerRepo.watchPlayers())
+        .thenAnswer((_) => Stream.value(const [player]));
+    when(() => mockPlayerRepo.watchPrivateContact('p2'))
+        .thenAnswer((_) => Stream.value(const PrivatePlayerContact()));
+    when(() => mockPlayerRepo.setPlayerAccess(uid: 'p2', isActive: false))
+        .thenAnswer((_) async {});
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(mockAuthRepo),
+          playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const PlayerDetailScreen(playerId: 'p2'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Deactivate Player?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    verifyNever(() => mockPlayerRepo.setPlayerAccess(uid: 'p2', isActive: false));
+
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Deactivate'));
+    await tester.pumpAndSettle();
+    verify(() => mockPlayerRepo.setPlayerAccess(uid: 'p2', isActive: false))
+        .called(1);
+  });
 }
