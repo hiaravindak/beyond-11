@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/mock/mock_repositories.dart';
 import '../../../../core/storage/storage_url_service.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
+import '../../../scoring/presentation/providers/scoring_providers.dart';
 import '../../data/announcement_repository.dart';
 import '../../data/supabase_announcement_repository.dart';
 import '../../domain/announcement.dart';
@@ -34,6 +35,33 @@ final latestAnnouncementProvider = Provider<Announcement?>((ref) {
   final active = ref.watch(activeAnnouncementsProvider);
   return active.isEmpty ? null : active.first;
 });
+
+class ReadAnnouncementsNotifier extends Notifier<Set<String>> {
+  @override
+  Set<String> build() {
+    final user = ref.watch(authStateProvider).value;
+    final prefs = ref.watch(sharedPreferencesProvider).value;
+    if (user == null || prefs == null) return const {};
+    return (prefs.getStringList(_prefsKey(user.uid)) ?? const []).toSet();
+  }
+
+  static String _prefsKey(String uid) => 'b11_read_announcements_$uid';
+
+  Future<void> markRead(String announcementId) async {
+    if (state.contains(announcementId)) return;
+    state = {...state, announcementId};
+    final user = ref.read(authStateProvider).value;
+    final prefs = ref.read(sharedPreferencesProvider).value;
+    if (user != null && prefs != null) {
+      await prefs.setStringList(_prefsKey(user.uid), state.toList());
+    }
+  }
+}
+
+final readAnnouncementIdsProvider =
+    NotifierProvider<ReadAnnouncementsNotifier, Set<String>>(
+  ReadAnnouncementsNotifier.new,
+);
 
 class AnnouncementController extends AsyncNotifier<void> {
   @override

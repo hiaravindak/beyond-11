@@ -1,9 +1,17 @@
+import 'dart:async';
+
 import 'package:beyond_11/core/mock/mock_club_store.dart';
 import 'package:beyond_11/core/mock/mock_repositories.dart';
 import 'package:beyond_11/core/notifications/push_notification_service.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:beyond_11/core/theme/app_theme.dart';
+import 'package:beyond_11/features/auth/data/auth_repository.dart';
+import 'package:beyond_11/features/players/domain/profile_edit_request.dart';
+import 'package:beyond_11/features/auth/domain/app_user.dart';
+import 'package:beyond_11/features/auth/domain/user_role.dart';
 import 'package:beyond_11/features/auth/presentation/providers/auth_providers.dart';
 import 'package:beyond_11/features/auth/presentation/screens/login_screen.dart';
+import 'package:beyond_11/features/players/domain/player_profile.dart';
 import 'package:beyond_11/features/matches/data/match_repository.dart';
 import 'package:beyond_11/features/matches/domain/cricket_match.dart';
 import 'package:beyond_11/features/matches/presentation/providers/match_providers.dart';
@@ -17,6 +25,44 @@ import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _MockMatchRepo extends Mock implements MatchRepository {}
+
+class _MockAuthRepo extends Mock implements AuthRepository {}
+
+class _MockPushRepo extends Mock implements PushNotificationRepository {}
+
+class _FakeFcmAdapter implements FcmMessagingAdapter {
+  AuthorizationStatus permissionStatus = AuthorizationStatus.authorized;
+  String? currentToken = 'fcm_tok_initial';
+  RemoteMessage? initialMessage;
+
+  final tokenRefreshCtrl = StreamController<String>.broadcast();
+  final onMessageCtrl = StreamController<RemoteMessage>.broadcast();
+  final onOpenedAppCtrl = StreamController<RemoteMessage>.broadcast();
+
+  @override
+  Future<AuthorizationStatus> requestPermission() async => permissionStatus;
+
+  @override
+  Future<String?> getToken() async => currentToken;
+
+  @override
+  Stream<String> get onTokenRefresh => tokenRefreshCtrl.stream;
+
+  @override
+  Stream<RemoteMessage> get onMessage => onMessageCtrl.stream;
+
+  @override
+  Stream<RemoteMessage> get onMessageOpenedApp => onOpenedAppCtrl.stream;
+
+  @override
+  Future<RemoteMessage?> getInitialMessage() async => initialMessage;
+
+  Future<void> close() async {
+    await tokenRefreshCtrl.close();
+    await onMessageCtrl.close();
+    await onOpenedAppCtrl.close();
+  }
+}
 
 void main() {
   group('LoginScreen double-back-to-exit', () {
@@ -549,6 +595,227 @@ void main() {
       expect(repo.activeTokensFor('u1'), {'tok_1'});
       await repo.unlinkDeviceTokens(userId: 'u1');
       expect(repo.activeTokensFor('u1'), isEmpty);
+    });
+
+    test(
+        'FcmClientService registers token, handles refresh, deduplicates foreground/tap, and cleans up on account switch/logout',
+        () async {
+      final repo = MockPushNotificationRepository();
+      final adapter = _FakeFcmAdapter();
+      adapter.initialMessage = const RemoteMessage(
+        messageId: 'msg_init_1',
+        data: {'type': 'announcement', 'reference_id': 'ann_42'},
+      );
+
+      final service = FcmClientService(
+        repository: repo,
+        messaging: adapter,
+        platform: 'android',
+      );
+
+      final foregroundMessages = <RemoteMessage>[];
+      final taps = <NotificationTapDestination>[];
+
+      await service.initializeForUser(
+        'u_ak_33',
+        onForegroundMessage: foregroundMessages.add,
+        onNotificationTap: taps.add,
+      );
+
+      // Initial token + terminated-launch tap handled
+      expect(repo.activeTokensFor('u_ak_33'), {'fcm_tok_initial'});
+      expect(taps.length, 1);
+      expect(taps.first.destination, NotificationDestination.announcements);
+      expect(taps.first.referenceId, 'ann_42');
+
+      // Token refresh registers new token for u_ak_33
+      adapter.tokenRefreshCtrl.add('fcm_tok_refreshed');
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        repo.activeTokensFor('u_ak_33'),
+        {'fcm_tok_initial', 'fcm_tok_refreshed'},
+      );
+
+      // Foreground duplicate messageId is ignored
+      const fgMsg = RemoteMessage(
+        messageId: 'msg_fg_1',
+        data: {'type': 'match_live', 'reference_id': 'm_9'},
+      );
+      adapter.onMessageCtrl.add(fgMsg);
+      adapter.onMessageCtrl.add(fgMsg);
+      await Future<void>.delayed(Duration.zero);
+      expect(foregroundMessages.length, 1);
+
+      // Account switch / logout unlinks u_ak_33 and registers u_kanth_07
+      await service.unlinkForUser('u_ak_33');
+      expect(repo.activeTokensFor('u_ak_33'), isEmpty);
+
+      adapter.currentToken = 'fcm_tok_kanth';
+      await service.initializeForUser(
+        'u_kanth_07',
+        onForegroundMessage: foregroundMessages.add,
+        onNotificationTap: taps.add,
+      );
+      expect(repo.activeTokensFor('u_kanth_07'), {'fcm_tok_kanth'});
+
+      await service.dispose();
+      await adapter.close();
+    });
+
+    test('FcmClientService skips registration when permission is denied',
+        () async {
+      final repo = MockPushNotificationRepository();
+      final adapter = _FakeFcmAdapter()
+        ..permissionStatus = AuthorizationStatus.denied;
+      final service = FcmClientService(
+        repository: repo,
+        messaging: adapter,
+        platform: 'android',
+      );
+
+      await service.initializeForUser('u_ak_33');
+      expect(repo.activeTokensFor('u_ak_33'), isEmpty);
+
+      await service.dispose();
+      await adapter.close();
+    });
+
+    test(
+        'same-device account switch transfers physical token ownership and removes previous owner',
+        () async {
+      final repo = MockPushNotificationRepository();
+      const sharedToken = 'shared_device_fcm_token';
+
+      await repo.registerDeviceToken(userId: 'u_ak_33', token: sharedToken);
+      expect(repo.activeTokensFor('u_ak_33'), {sharedToken});
+
+      // Even if u_ak_33 logged out offline without unlinking, u_kanth_07
+      // registering the same physical token transfers ownership cleanly.
+      await repo.registerDeviceToken(userId: 'u_kanth_07', token: sharedToken);
+      expect(repo.activeTokensFor('u_ak_33'), isEmpty);
+      expect(repo.activeTokensFor('u_kanth_07'), {sharedToken});
+    });
+
+    test(
+        'AuthController.signOut unlinks FCM token before Supabase signOut and still succeeds if unlink fails offline',
+        () async {
+      final callOrder = <String>[];
+      final mockAuthRepo = _MockAuthRepo();
+      final mockPushRepo = _MockPushRepo();
+      final adapter = _FakeFcmAdapter()..currentToken = 'tok_ak';
+      final fcmService = FcmClientService(
+        repository: mockPushRepo,
+        messaging: adapter,
+        platform: 'android',
+      );
+
+      when(
+        () => mockPushRepo.registerDeviceToken(
+          userId: 'u_ak_33',
+          token: 'tok_ak',
+          platform: 'android',
+          provider: 'fcm',
+        ),
+      ).thenAnswer((_) async {});
+      when(() => mockPushRepo.unlinkDeviceTokens(userId: 'u_ak_33'))
+          .thenAnswer((_) async {
+        callOrder.add('unlink');
+      });
+      when(() => mockAuthRepo.signOut()).thenAnswer((_) async {
+        callOrder.add('signOut');
+      });
+
+      const user = AppUser(
+        uid: 'u_ak_33',
+        email: 'ak@beyond11.com',
+        displayName: 'AK',
+        role: UserRole.superAdmin,
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          supabaseReadyProvider.overrideWithValue(true),
+          authRepositoryProvider.overrideWithValue(mockAuthRepo),
+          authStateProvider.overrideWith((ref) => Stream.value(user)),
+          fcmClientServiceProvider.overrideWithValue(fcmService),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await adapter.close();
+      });
+
+      container.listen(authStateProvider, (_, _) {});
+      await container.read(authStateProvider.future);
+      await fcmService.initializeForUser('u_ak_33');
+
+      await container.read(authControllerProvider.notifier).signOut();
+      expect(callOrder, ['unlink', 'signOut']);
+
+      // Offline unlink failure must still allow signOut to complete
+      final callOrderOffline = <String>[];
+      final fcmService2 = FcmClientService(
+        repository: mockPushRepo,
+        messaging: adapter,
+        platform: 'android',
+      );
+      when(() => mockPushRepo.unlinkDeviceTokens(userId: 'u_ak_33'))
+          .thenThrow(Exception('Offline'));
+      when(() => mockAuthRepo.signOut()).thenAnswer((_) async {
+        callOrderOffline.add('signOut');
+      });
+
+      final container2 = ProviderContainer(
+        overrides: [
+          supabaseReadyProvider.overrideWithValue(true),
+          authRepositoryProvider.overrideWithValue(mockAuthRepo),
+          authStateProvider.overrideWith((ref) => Stream.value(user)),
+          fcmClientServiceProvider.overrideWithValue(fcmService2),
+        ],
+      );
+      addTearDown(container2.dispose);
+      container2.listen(authStateProvider, (_, _) {});
+      await container2.read(authStateProvider.future);
+
+      await container2.read(authControllerProvider.notifier).signOut();
+      expect(callOrderOffline, ['signOut']);
+    });
+
+    test('admin_alert is eligible for device push and routes to adminProfileRequests', () {
+      expect(PushNotificationEventType.adminAlert.isEligibleForDevicePush, isTrue);
+      final dest = resolveNotificationDestination(
+        type: 'admin_alert',
+        referenceId: 'req-123',
+      );
+      expect(dest.destination, NotificationDestination.adminProfileRequests);
+      expect(dest.referenceId, 'req-123');
+    });
+
+    test('MockNotificationRepository.markAllAsRead marks all unread notifications read', () async {
+      final store = MockClubStore(seedSampleData: true);
+      final repo = MockNotificationRepository(store);
+      await store.signInWithPlayer(playerId: 'p_kanth_07', password: 'KANTH07');
+      final kanth = (await store.watchPlayers().first)
+          .firstWhere((p) => p.id == 'p_kanth_07');
+      await store.submitProfileEditRequest(
+        currentProfile: kanth,
+        currentContact: const PrivatePlayerContact(),
+        proposedChanges: const {'inspiration': 'MSD'},
+      );
+      final req = (await store.watchAllEditRequests().first).first;
+      await store.signInWithPlayer(playerId: 'p_ak_33', password: 'AK33');
+      await store.reviewProfileEditRequest(
+        requestId: req.id,
+        decision: EditRequestStatus.approved,
+      );
+
+      final recipientUid = req.requestedByUserId!;
+      final before = await repo.watchUserNotifications(recipientUid).first;
+      expect(before.any((n) => !n.isRead), isTrue);
+
+      await repo.markAllAsRead(recipientUid);
+      final after = await repo.watchUserNotifications(recipientUid).first;
+      expect(after.every((n) => n.isRead), isTrue);
     });
   });
 }

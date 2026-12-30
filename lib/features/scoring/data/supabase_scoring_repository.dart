@@ -42,6 +42,20 @@ class SupabaseScoringRepository implements ScoringRepository {
       'toss_winner': ?tossWinner,
       'toss_decision': ?tossDecision,
     }).eq('id', matchId);
+
+    if (status == MatchStatus.live) {
+      try {
+        await client.functions.invoke(
+          'send-push-notification',
+          body: {
+            'type': 'match_live',
+            'title': 'BEYOND 11 Match Live!',
+            'body': 'Live scoring has started. Open BEYOND 11 for ball-by-ball updates.',
+            'reference_id': matchId,
+          },
+        );
+      } catch (_) {}
+    }
   }
 
   @override
@@ -132,5 +146,19 @@ class SupabaseScoringRepository implements ScoringRepository {
         'p_potm_name': playerOfTheMatchName,
       },
     );
+
+    try {
+      await client.functions.invoke(
+        'send-push-notification',
+        body: {
+          'type': 'match_result',
+          'title': 'Match Result Published',
+          'body': resultSummary.trim().isNotEmpty
+              ? resultSummary.trim()
+              : 'Match completed. Open BEYOND 11 to view the scorecard.',
+          'reference_id': matchId,
+        },
+      );
+    } catch (_) {}
   }
 }

@@ -14,11 +14,23 @@ import '../providers/auth_providers.dart';
 
 /// Form validators shared across Admin screens.
 abstract final class AuthValidators {
+  static final RegExp _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+
   static String? validateEmail(String? value) {
     final trimmed = value?.trim() ?? '';
     if (trimmed.isEmpty) return 'Email address is required.';
-    final emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
-    if (!emailRegex.hasMatch(trimmed)) return 'Enter a valid email address.';
+    if (!_emailRegex.hasMatch(trimmed)) {
+      return 'Please enter a valid email address.';
+    }
+    return null;
+  }
+
+  static String? validateOptionalEmail(String? value) {
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    if (!_emailRegex.hasMatch(trimmed)) {
+      return 'Please enter a valid email address.';
+    }
     return null;
   }
 

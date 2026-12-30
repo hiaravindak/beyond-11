@@ -490,6 +490,10 @@ class MockNotificationRepository implements NotificationRepository {
   @override
   Future<void> markAsRead(String notificationId) =>
       _store.markNotificationRead(notificationId);
+
+  @override
+  Future<void> markAllAsRead(String uid) =>
+      _store.markAllNotificationsRead(uid);
 }
 
 class MockGalleryRepository implements GalleryRepository {

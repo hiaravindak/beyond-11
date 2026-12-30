@@ -8,7 +8,9 @@ import '../../features/auth/presentation/providers/auth_providers.dart';
 import '../../features/auth/presentation/screens/firebase_setup_required_screen.dart';
 import '../../features/auth/presentation/screens/login_screen.dart';
 import '../../features/home/presentation/screens/player_shell_screen.dart';
+import '../theme/app_colors.dart';
 import '../theme/beyond_page_transitions.dart';
+import '../widgets/beyond_logo.dart';
 
 /// Pure route guard helper so role redirection can be unit-tested cleanly.
 String? resolveAuthRedirect({
@@ -56,7 +58,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   ref.onDispose(refreshNotifier.dispose);
 
   return GoRouter(
-    initialLocation: '/login',
+    initialLocation: '/',
     refreshListenable: refreshNotifier,
     redirect: (context, state) {
       final supabaseReady = ref.read(supabaseReadyProvider);
@@ -70,6 +72,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       );
     },
     routes: [
+      GoRoute(
+        path: '/',
+        pageBuilder: (context, state) => buildBeyondTransitionPage(
+          key: state.pageKey,
+          child: const _StartupSplashScreen(),
+        ),
+      ),
       GoRoute(
         path: '/setup-required',
         pageBuilder: (context, state) => buildBeyondTransitionPage(
@@ -101,3 +110,19 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     ],
   );
 });
+
+class _StartupSplashScreen extends StatelessWidget {
+  const _StartupSplashScreen();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      backgroundColor: AppColors.navyPrimary,
+      body: SafeArea(
+        child: Center(
+          child: BeyondLogo(size: 108),
+        ),
+      ),
+    );
+  }
+}

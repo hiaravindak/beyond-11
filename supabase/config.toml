@@ -1,0 +1,10 @@
+# Supabase CLI / Edge Function configuration for BEYOND 11
+# Database Webhooks authenticate via Authorization: Bearer <WEBHOOK_AUTH_SECRET>
+# which is validated strictly inside send-push-notification/index.ts along
+# with Super Admin JWTs and SUPABASE_SERVICE_ROLE_KEY.
+
+[functions.send-push-notification]
+verify_jwt = false
+
+[functions.send-match-reminders]
+verify_jwt = false

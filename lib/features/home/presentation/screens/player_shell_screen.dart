@@ -2,12 +2,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/storage/storage_url_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_spacing.dart';
 import '../../../../core/updates/app_update_dialog.dart';
 import '../../../../core/widgets/app_dialogs.dart';
 import '../../../../core/widgets/beyond_logo.dart';
 import '../../../../core/widgets/responsive_layout.dart';
+import '../../../matches/presentation/providers/match_providers.dart';
 import '../../../matches/presentation/screens/matches_screen.dart';
 import '../../../notifications/presentation/providers/notification_providers.dart';
 import '../../../notifications/presentation/screens/notifications_screen.dart';
@@ -15,6 +17,7 @@ import '../../../players/presentation/providers/player_providers.dart';
 import '../../../players/presentation/screens/player_detail_screen.dart';
 import '../../../players/presentation/screens/players_directory_screen.dart';
 import '../../../statistics/presentation/screens/statistics_screen.dart';
+import '../../../announcements/presentation/providers/announcement_providers.dart';
 import 'player_home_tab.dart';
 
 /// Player-facing 5-tab navigation shell (Home, Players, Matches, Statistics, Profile).
@@ -30,7 +33,8 @@ class PlayerShellScreen extends ConsumerStatefulWidget {
   ConsumerState<PlayerShellScreen> createState() => _PlayerShellScreenState();
 }
 
-class _PlayerShellScreenState extends ConsumerState<PlayerShellScreen> {
+class _PlayerShellScreenState extends ConsumerState<PlayerShellScreen>
+    with WidgetsBindingObserver {
   int _currentIndex = 0;
 
   static const _tabTitles = [
@@ -44,9 +48,27 @@ class _PlayerShellScreenState extends ConsumerState<PlayerShellScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) AppUpdatePromptDialog.showIfAvailable(context, ref);
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      ref.invalidate(playersListProvider);
+      ref.invalidate(matchesListProvider);
+      ref.invalidate(announcementsListProvider);
+      ref.invalidate(userNotificationsProvider);
+      ref.invalidate(signedStorageUrlProvider);
+    }
   }
 
   @override

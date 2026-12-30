@@ -90,6 +90,9 @@ class _AnnouncementsScreenState extends ConsumerState<AnnouncementsScreen> {
                 announcement: item,
                 isAdmin: isAdmin,
                 onTap: () {
+                  ref
+                      .read(readAnnouncementIdsProvider.notifier)
+                      .markRead(item.id);
                   if (ref.read(isMockModeProvider)) {
                     ref.read(mockClubStoreProvider).markAnnouncementRead(item.id);
                   }

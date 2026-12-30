@@ -26,4 +26,13 @@ class SupabaseNotificationRepository implements NotificationRepository {
       params: {'p_notification_id': notificationId},
     );
   }
+
+  @override
+  Future<void> markAllAsRead(String uid) async {
+    await client
+        .from('notifications')
+        .update({'is_read': true})
+        .eq('recipient_user_id', uid)
+        .eq('is_read', false);
+  }
 }

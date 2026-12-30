@@ -13,6 +13,7 @@ import '../../../performance_cards/presentation/screens/match_performance_cards_
 import '../../../players/presentation/providers/player_providers.dart';
 import '../../../scoring/presentation/screens/live_scoring_screen.dart';
 import '../../../scoring/presentation/screens/match_scorecard_screen.dart';
+import '../../../scoring/presentation/widgets/scoring_celebration_overlay.dart';
 import '../../domain/cricket_match.dart';
 import '../providers/match_providers.dart';
 import 'create_edit_match_screen.dart';
@@ -53,11 +54,14 @@ class MatchDetailScreen extends ConsumerWidget {
           final isClosed = match.status == MatchStatus.cancelled ||
               match.status == MatchStatus.abandoned;
 
-          return ResponsiveContent(
-            maxWidth: 860,
-            child: ListView(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              children: [
+          return LiveScoringCelebrationLayer(
+            matchId: match.id,
+            enabled: match.status == MatchStatus.live,
+            child: ResponsiveContent(
+              maxWidth: 860,
+              child: ListView(
+                padding: const EdgeInsets.all(AppSpacing.md),
+                children: [
                 // 1. Match Status & Score Header
                 Container(
                   padding: const EdgeInsets.all(AppSpacing.lg),
@@ -465,6 +469,7 @@ class MatchDetailScreen extends ConsumerWidget {
                   ),
                 ],
               ],
+            ),
             ),
           );
         },

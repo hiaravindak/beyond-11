@@ -1218,6 +1218,29 @@ class MockClubStore {
     _notificationsCtrl.add(List.unmodifiable(_notifications));
   }
 
+  Future<void> markAllNotificationsRead(String uid) async {
+    var changed = false;
+    for (var i = 0; i < _notifications.length; i++) {
+      final old = _notifications[i];
+      if ((old.recipientId == uid || old.recipientId == 'all') && !old.isRead) {
+        _notifications[i] = AppNotification(
+          id: old.id,
+          recipientId: old.recipientId,
+          title: old.title,
+          body: old.body,
+          type: old.type,
+          requestId: old.requestId,
+          isRead: true,
+          createdAt: old.createdAt,
+        );
+        changed = true;
+      }
+    }
+    if (changed) {
+      _notificationsCtrl.add(List.unmodifiable(_notifications));
+    }
+  }
+
   // --- Gallery ---
   Stream<List<GalleryItem>> watchGalleryItems() async* {
     yield List.unmodifiable(_galleryItems);

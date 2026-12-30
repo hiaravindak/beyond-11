@@ -81,7 +81,20 @@ class SupabaseMatchRepository implements MatchRepository {
         })
         .select('id')
         .single();
-    return row['id'] as String;
+    final matchId = row['id'] as String;
+    try {
+      await client.functions.invoke(
+        'send-push-notification',
+        body: {
+          'type': 'match_scheduled',
+          'title': 'New Match Scheduled: ${title.trim()}',
+          'body':
+              'BEYOND 11 vs ${opponent.trim()} at ${venue.trim()} ($overs overs).',
+          'reference_id': matchId,
+        },
+      );
+    } catch (_) {}
+    return matchId;
   }
 
   @override

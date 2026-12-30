@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../../core/config/supabase_env_config.dart';
 import '../../../../core/mock/mock_repositories.dart';
+import '../../../../core/notifications/push_notification_service.dart';
 import '../../data/auth_repository.dart';
 import '../../domain/app_user.dart';
 import '../../domain/user_role.dart';
@@ -94,6 +95,14 @@ class AuthController extends AsyncNotifier<void> {
   Future<void> signOut() async {
     state = const AsyncLoading();
     state = await AsyncValue.guard(() async {
+      final uid = ref.read(authStateProvider).value?.uid;
+      if (uid != null && ref.read(supabaseReadyProvider)) {
+        try {
+          await ref.read(fcmClientServiceProvider).unlinkForUser(uid);
+        } catch (_) {
+          // Never block signOut if FCM unlink or Supabase client is unavailable.
+        }
+      }
       await ref.read(authRepositoryProvider).signOut();
     });
   }

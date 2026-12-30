@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/storage/storage_url_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_spacing.dart';
 import '../../../../core/updates/app_update_dialog.dart';
@@ -42,13 +43,32 @@ class AdminShellScreen extends ConsumerStatefulWidget {
   ConsumerState<AdminShellScreen> createState() => _AdminShellScreenState();
 }
 
-class _AdminShellScreenState extends ConsumerState<AdminShellScreen> {
+class _AdminShellScreenState extends ConsumerState<AdminShellScreen>
+    with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) AppUpdatePromptDialog.showIfAvailable(context, ref);
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      ref.invalidate(playersListProvider);
+      ref.invalidate(matchesListProvider);
+      ref.invalidate(announcementsListProvider);
+      ref.invalidate(userNotificationsProvider);
+      ref.invalidate(signedStorageUrlProvider);
+    }
   }
 
   @override

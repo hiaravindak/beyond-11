@@ -1,5 +1,4 @@
-import 'dart:typed_data';
-
+import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/storage/storage_url_service.dart';
@@ -47,19 +46,89 @@ class SupabaseAnnouncementRepository implements AnnouncementRepository {
       );
     }
 
-    await client.from('announcements').insert({
-      'title': title.trim(),
-      'description': description.trim(),
-      'category': category.name,
-      'announcement_date': announcementDate.toUtc().toIso8601String(),
-      'expiry_date': expiryDate?.toUtc().toIso8601String(),
-      'image_url': imageRef,
-      'match_id': matchId,
-      'published_by': client.auth.currentUser?.id ?? publishedBy,
-      'published_by_name': publishedByName,
-      'send_push_notification': sendPushNotification,
-      'push_sent': false,
-    });
+    final inserted = await client
+        .from('announcements')
+        .insert({
+          'title': title.trim(),
+          'description': description.trim(),
+          'category': category.name,
+          'announcement_date': announcementDate.toUtc().toIso8601String(),
+          'expiry_date': expiryDate?.toUtc().toIso8601String(),
+          'image_url': imageRef,
+          'match_id': matchId,
+          'published_by': client.auth.currentUser?.id ?? publishedBy,
+          'published_by_name': publishedByName,
+          'send_push_notification': sendPushNotification,
+          'push_sent': false,
+        })
+        .select('id')
+        .single();
+
+    final announcementId = inserted['id'] as String?;
+
+    if (sendPushNotification && announcementId != null) {
+      // Fan out in-app notifications to active linked users who have not
+      // opted out of announcement notifications, without blocking publish.
+      try {
+        final users = await client
+            .from('users')
+            .select('id')
+            .eq('is_active', true);
+        final activeIds = (users as List<dynamic>)
+            .map((u) => u['id'] as String?)
+            .whereType<String>()
+            .toList();
+
+        if (activeIds.isNotEmpty) {
+          final prefs = await client
+              .from('notification_preferences')
+              .select('user_id, announcements')
+              .inFilter('user_id', activeIds);
+          final optedOut = (prefs as List<dynamic>)
+              .where((p) => p['announcements'] == false)
+              .map((p) => p['user_id'] as String?)
+              .whereType<String>()
+              .toSet();
+
+          final rows = activeIds
+              .where((uid) => !optedOut.contains(uid))
+              .map(
+                (uid) => {
+                  'recipient_user_id': uid,
+                  'title': title.trim(),
+                  'body': description.trim(),
+                  'type': 'announcement',
+                  'reference_id': announcementId,
+                  'is_read': false,
+                },
+              )
+              .toList();
+          if (rows.isNotEmpty) {
+            await client.from('notifications').insert(rows);
+          }
+        }
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('Announcement in-app notification fan-out skipped: $e');
+        }
+      }
+
+      try {
+        await client.functions.invoke(
+          'send-push-notification',
+          body: {
+            'type': 'announcement',
+            'title': title.trim(),
+            'body': description.trim(),
+            'reference_id': announcementId,
+          },
+        );
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('Announcement push dispatch skipped: $e');
+        }
+      }
+    }
   }
 
   @override

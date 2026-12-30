@@ -49,6 +49,7 @@ app.*.map.json
 
 # Local environment secrets
 .env.json
+supabase/.temp/
 
 # Android signing & local release secrets
 android/key.properties

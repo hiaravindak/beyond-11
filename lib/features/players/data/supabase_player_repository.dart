@@ -209,6 +209,19 @@ class SupabasePlayerRepository implements PlayerRepository {
 
       return playerId;
     } on PostgrestException catch (e) {
+      if (e.code == '23505') {
+        final msg = e.message.toLowerCase();
+        if (msg.contains('authorized_email') || msg.contains('email')) {
+          throw const PlayerFailure(
+            'This email is already authorized for another player.',
+          );
+        }
+        if (msg.contains('jersey_number')) {
+          throw const PlayerFailure(
+            'This jersey number is already assigned to another player.',
+          );
+        }
+      }
       throw PlayerFailure(e.message);
     }
   }
@@ -224,6 +237,19 @@ class SupabasePlayerRepository implements PlayerRepository {
           .from('players')
           .update({'is_active': isActive}).eq('id', uid);
     } on PostgrestException catch (e) {
+      if (e.code == '23505') {
+        final msg = e.message.toLowerCase();
+        if (msg.contains('authorized_email') || msg.contains('email')) {
+          throw const PlayerFailure(
+            'This email is already authorized for another player.',
+          );
+        }
+        if (msg.contains('jersey_number')) {
+          throw const PlayerFailure(
+            'This jersey number is already assigned to another player.',
+          );
+        }
+      }
       throw PlayerFailure(e.message);
     }
   }
@@ -317,9 +343,44 @@ class SupabasePlayerRepository implements PlayerRepository {
           await storage.deleteRef(previousPhotoRef);
         }
       }
+
+      final requesterUid = reqRow['requested_by_user_id'] as String?;
+      if (requesterUid != null && requesterUid.isNotEmpty) {
+        try {
+          await client.functions.invoke(
+            'send-push-notification',
+            body: {
+              'recipient_user_ids': [requesterUid],
+              'type': 'profile_review',
+              'title': decision == EditRequestStatus.approved
+                  ? 'Profile Update Approved'
+                  : 'Profile Update Rejected',
+              'body': decision == EditRequestStatus.approved
+                  ? 'Your BEYOND 11 profile changes have been approved.'
+                  : (rejectionReason?.trim().isNotEmpty == true
+                      ? 'Your profile update was rejected: $rejectionReason'
+                      : 'Your profile update request was rejected by Super Admin AK.'),
+              'reference_id': requestId,
+            },
+          );
+        } catch (_) {}
+      }
     } on StoragePromotionException catch (e) {
       throw PlayerFailure(e.message);
     } on PostgrestException catch (e) {
+      if (e.code == '23505') {
+        final msg = e.message.toLowerCase();
+        if (msg.contains('authorized_email') || msg.contains('email')) {
+          throw const PlayerFailure(
+            'This email is already authorized for another player.',
+          );
+        }
+        if (msg.contains('jersey_number')) {
+          throw const PlayerFailure(
+            'This jersey number is already assigned to another player.',
+          );
+        }
+      }
       throw PlayerFailure(e.message);
     }
   }
@@ -379,6 +440,19 @@ class SupabasePlayerRepository implements PlayerRepository {
         });
       }
     } on PostgrestException catch (e) {
+      if (e.code == '23505') {
+        final msg = e.message.toLowerCase();
+        if (msg.contains('authorized_email') || msg.contains('email')) {
+          throw const PlayerFailure(
+            'This email is already authorized for another player.',
+          );
+        }
+        if (msg.contains('jersey_number')) {
+          throw const PlayerFailure(
+            'This jersey number is already assigned to another player.',
+          );
+        }
+      }
       throw PlayerFailure(e.message);
     }
   }

@@ -1,3 +1,4 @@
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,7 +9,12 @@ import '../../../../core/theme/app_spacing.dart';
 import '../../../../core/widgets/beyond_illustrations.dart';
 import '../../../../core/widgets/editorial_components.dart';
 import '../../../../core/widgets/responsive_layout.dart';
+import '../../../admin/presentation/screens/profile_approval_requests_screen.dart';
+import '../../../announcements/presentation/screens/announcements_screen.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
+import '../../../matches/presentation/providers/match_providers.dart';
+import '../../../matches/presentation/screens/match_detail_screen.dart';
+import '../../../scoring/presentation/screens/match_scorecard_screen.dart';
 import '../providers/notification_providers.dart';
 
 class NotificationsScreen extends ConsumerWidget {
@@ -17,6 +23,11 @@ class NotificationsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final notificationsAsync = ref.watch(userNotificationsProvider);
+    final unreadCount = ref.watch(unreadNotificationCountProvider);
+    final currentUser = ref.watch(authStateProvider).value;
+    final permDenied = ref.watch(supabaseReadyProvider) &&
+        ref.watch(fcmClientServiceProvider).lastPermissionStatus ==
+            AuthorizationStatus.denied;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -24,6 +35,13 @@ class NotificationsScreen extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('Notifications'),
         actions: [
+          if (unreadCount > 0 && currentUser != null)
+            TextButton(
+              onPressed: () => ref
+                  .read(notificationRepositoryProvider)
+                  .markAllAsRead(currentUser.uid),
+              child: const Text('Mark all read'),
+            ),
           IconButton(
             tooltip: 'Notification Preferences',
             onPressed: () => _showPreferencesSheet(context, ref),
@@ -48,10 +66,20 @@ class NotificationsScreen extends ConsumerWidget {
             }
             return ListView.separated(
               padding: const EdgeInsets.all(AppSpacing.md),
-              itemCount: items.length,
+              itemCount: items.length + (permDenied ? 1 : 0),
               separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.sm),
               itemBuilder: (context, index) {
-                final item = items[index];
+                if (permDenied && index == 0) {
+                  return EditorialNoticeBanner(
+                    message:
+                        'Android notifications are disabled. Enable them in Settings to receive match & approval alerts.',
+                    icon: Icons.notifications_off_outlined,
+                    color: AppColors.warning,
+                    actionLabel: 'Open Settings',
+                    onAction: FcmClientService.openNotificationSettings,
+                  );
+                }
+                final item = items[permDenied ? index - 1 : index];
                 final timeText = item.createdAt != null
                     ? DateFormat('dd MMM, hh:mm a').format(item.createdAt!)
                     : '';
@@ -79,6 +107,11 @@ class NotificationsScreen extends ConsumerWidget {
                             .read(notificationRepositoryProvider)
                             .markAsRead(item.id);
                       }
+                      final tap = resolveNotificationDestination(
+                        type: item.type,
+                        referenceId: item.requestId,
+                      );
+                      _openDestination(context, ref, tap);
                     },
                     child: Padding(
                       padding: const EdgeInsets.all(AppSpacing.md),
@@ -154,6 +187,54 @@ class NotificationsScreen extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  void _openDestination(
+    BuildContext context,
+    WidgetRef ref,
+    NotificationTapDestination tap,
+  ) {
+    final nav = Navigator.of(context);
+    switch (tap.destination) {
+      case NotificationDestination.matchDetail:
+        if (tap.referenceId != null && tap.referenceId!.isNotEmpty) {
+          nav.push(
+            MaterialPageRoute<void>(
+              builder: (_) => MatchDetailScreen(matchId: tap.referenceId!),
+            ),
+          );
+        }
+      case NotificationDestination.matchScorecard:
+        if (tap.referenceId != null && tap.referenceId!.isNotEmpty) {
+          final match = ref
+              .read(matchesListProvider)
+              .value
+              ?.where((m) => m.id == tap.referenceId)
+              .firstOrNull;
+          if (match != null) {
+            nav.push(
+              MaterialPageRoute<void>(
+                builder: (_) => MatchScorecardScreen(match: match),
+              ),
+            );
+          }
+        }
+      case NotificationDestination.announcements:
+        nav.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const AnnouncementsScreen(),
+          ),
+        );
+      case NotificationDestination.adminProfileRequests:
+        nav.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const ProfileApprovalRequestsScreen(),
+          ),
+        );
+      case NotificationDestination.profile:
+      case NotificationDestination.notificationsCenter:
+        break;
+    }
   }
 
   Future<void> _showPreferencesSheet(

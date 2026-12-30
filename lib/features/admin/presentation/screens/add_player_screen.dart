@@ -255,7 +255,18 @@ class _AddPlayerScreenState extends ConsumerState<AddPlayerScreen> {
                 ),
                 validator: (v) {
                   if (v == null || v.trim().isEmpty) return null;
-                  return AuthValidators.validateEmail(v);
+                  final formatErr = AuthValidators.validateEmail(v);
+                  if (formatErr != null) return formatErr;
+                  final normalized = v.trim().toLowerCase();
+                  final dupEmail = players.any(
+                    (p) =>
+                        p.id != widget.existingPlayer?.id &&
+                        p.authorizedEmail?.trim().toLowerCase() == normalized,
+                  );
+                  if (dupEmail) {
+                    return 'This email is already authorized for another player.';
+                  }
+                  return null;
                 },
               ),
               const SizedBox(height: AppSpacing.sm),

@@ -1,3 +1,9 @@
+import 'dart:async';
+
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -9,6 +15,7 @@ enum PushNotificationEventType {
   matchResult('match_result'),
   announcement('announcement'),
   profileReview('profile_review'),
+  adminAlert('admin_alert'),
   deliveryBall('delivery_ball'),
   general('general');
 
@@ -49,6 +56,7 @@ class NotificationPreferences {
       PushNotificationEventType.matchResult => matchResult,
       PushNotificationEventType.announcement => announcements,
       PushNotificationEventType.profileReview => profileUpdates,
+      PushNotificationEventType.adminAlert => true,
       PushNotificationEventType.deliveryBall => false,
       PushNotificationEventType.general => true,
     };
@@ -97,6 +105,7 @@ enum NotificationDestination {
   matchDetail,
   matchScorecard,
   announcements,
+  adminProfileRequests,
   profile,
   notificationsCenter,
 }
@@ -128,6 +137,10 @@ enum NotificationDestination {
       ),
     PushNotificationEventType.profileReview => (
         destination: NotificationDestination.profile,
+        referenceId: referenceId,
+      ),
+    PushNotificationEventType.adminAlert => (
+        destination: NotificationDestination.adminProfileRequests,
         referenceId: referenceId,
       ),
     _ => (
@@ -162,17 +175,29 @@ class SupabasePushNotificationRepository implements PushNotificationRepository {
     String platform = 'android',
     String provider = 'fcm',
   }) async {
-    await _client.from('device_push_tokens').upsert(
-      {
-        'user_id': userId,
-        'token': token,
-        'platform': platform,
-        'provider': provider,
-        'is_active': true,
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-      },
-      onConflict: 'user_id,token',
-    );
+    try {
+      await _client.rpc(
+        'register_device_push_token',
+        params: {
+          'p_token': token,
+          'p_platform': platform,
+          'p_provider': provider,
+        },
+      );
+      debugPrint(
+        '[B11_FCM] register_device_push_token RPC succeeded (platform=$platform)',
+      );
+    } on PostgrestException catch (e) {
+      debugPrint(
+        '[B11_FCM] register_device_push_token RPC failed (code=${e.code}, message=${e.message})',
+      );
+      rethrow;
+    } catch (e) {
+      debugPrint(
+        '[B11_FCM] register_device_push_token RPC error: ${e.runtimeType}',
+      );
+      rethrow;
+    }
   }
 
   @override
@@ -214,6 +239,12 @@ class MockPushNotificationRepository implements PushNotificationRepository {
     String platform = 'android',
     String provider = 'fcm',
   }) async {
+    // Transfer physical token ownership: deactivate on any previous user.
+    for (final entry in _tokensByUser.entries) {
+      if (entry.key != userId) {
+        entry.value.remove(token);
+      }
+    }
     _tokensByUser.putIfAbsent(userId, () => <String>{}).add(token);
   }
 
@@ -238,6 +269,258 @@ class MockPushNotificationRepository implements PushNotificationRepository {
   Set<String> activeTokensFor(String userId) =>
       Set.unmodifiable(_tokensByUser[userId] ?? const <String>{});
 }
+
+/// Abstract adapter over FirebaseMessaging for clean unit testing without
+/// requiring a live Firebase native channel.
+abstract interface class FcmMessagingAdapter {
+  Future<AuthorizationStatus> requestPermission();
+  Future<String?> getToken();
+  Stream<String> get onTokenRefresh;
+  Stream<RemoteMessage> get onMessage;
+  Stream<RemoteMessage> get onMessageOpenedApp;
+  Future<RemoteMessage?> getInitialMessage();
+}
+
+class FirebaseMessagingAdapter implements FcmMessagingAdapter {
+  FirebaseMessagingAdapter([FirebaseMessaging? instance])
+      : _messaging = instance ?? FirebaseMessaging.instance;
+
+  final FirebaseMessaging _messaging;
+
+  @override
+  Future<AuthorizationStatus> requestPermission() async {
+    final settings = await _messaging.requestPermission(
+      alert: true,
+      badge: true,
+      sound: true,
+    );
+    return settings.authorizationStatus;
+  }
+
+  @override
+  Future<String?> getToken() async {
+    try {
+      await _messaging.register();
+      debugPrint('[B11_FCM] FirebaseMessaging.register() completed');
+    } on FirebaseException catch (e, st) {
+      debugPrint(
+        '[B11_FCM] FirebaseMessaging.register() failed: '
+        'code=${e.code}, message=${e.message}, error=$e\n$st',
+      );
+      rethrow;
+    } catch (e, st) {
+      debugPrint(
+        '[B11_FCM] FirebaseMessaging.register() failed: '
+        'type=${e.runtimeType}, error=$e\n$st',
+      );
+      rethrow;
+    }
+    return null;
+  }
+
+  @override
+  Stream<String> get onTokenRefresh => _messaging.onRegistered;
+
+  @override
+  Stream<RemoteMessage> get onMessage => FirebaseMessaging.onMessage;
+
+  @override
+  Stream<RemoteMessage> get onMessageOpenedApp =>
+      FirebaseMessaging.onMessageOpenedApp;
+
+  @override
+  Future<RemoteMessage?> getInitialMessage() => _messaging.getInitialMessage();
+}
+
+typedef NotificationTapDestination = ({
+  NotificationDestination destination,
+  String? referenceId,
+});
+
+/// Coordinates Android 13+ / iOS FCM permissions, token registration, token
+/// refresh, foreground/background/terminated message handling, deduplication,
+/// and account-switch / logout token cleanup.
+class FcmClientService {
+  FcmClientService({
+    required this.repository,
+    FcmMessagingAdapter? messaging,
+    String? platform,
+  })  : _messaging = messaging ?? FirebaseMessagingAdapter(),
+        _platform = platform ??
+            (defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android');
+
+  final PushNotificationRepository repository;
+  final FcmMessagingAdapter _messaging;
+  final String _platform;
+
+  String? _activeUserId;
+  bool _isInitializing = false;
+  bool _isUnlinking = false;
+  AuthorizationStatus? _lastPermissionStatus;
+  final Set<String> _unlinkedUsers = <String>{};
+  final Set<String> _seenMessageIds = <String>{};
+
+  StreamSubscription<String>? _tokenRefreshSub;
+  StreamSubscription<RemoteMessage>? _foregroundSub;
+  StreamSubscription<RemoteMessage>? _openedAppSub;
+
+  String? get activeUserId => _activeUserId;
+  AuthorizationStatus? get lastPermissionStatus => _lastPermissionStatus;
+
+  static const MethodChannel _settingsChannel =
+      MethodChannel('com.beyond11.beyond_11/updater');
+
+  static Future<void> openNotificationSettings() async {
+    try {
+      await _settingsChannel.invokeMethod<bool>('openNotificationSettings');
+    } catch (_) {}
+  }
+
+  Future<void> initializeForUser(
+    String userId, {
+    void Function(RemoteMessage message)? onForegroundMessage,
+    void Function(NotificationTapDestination tap)? onNotificationTap,
+  }) async {
+    if (_activeUserId == userId || _isInitializing) return;
+    _isInitializing = true;
+    debugPrint('[B11_FCM] initializeForUser started (platform=$_platform)');
+
+    try {
+      await _disposeSubscriptions();
+      _activeUserId = userId;
+      _unlinkedUsers.remove(userId);
+
+      final authStatus = await _messaging.requestPermission();
+      _lastPermissionStatus = authStatus;
+      debugPrint('[B11_FCM] notification permission status: ${authStatus.name}');
+      if (authStatus == AuthorizationStatus.denied) {
+        return;
+      }
+
+      _tokenRefreshSub = _messaging.onTokenRefresh.listen((newToken) async {
+        final uid = _activeUserId;
+        debugPrint(
+          '[B11_FCM] onTokenRefresh/onRegistered emitted (nonEmpty=${newToken.isNotEmpty}, hasActiveUser=${uid != null})',
+        );
+        if (uid != null && newToken.isNotEmpty) {
+          try {
+            await repository.registerDeviceToken(
+              userId: uid,
+              token: newToken,
+              platform: _platform,
+              provider: 'fcm',
+            );
+          } catch (e) {
+            debugPrint(
+              '[B11_FCM] token refresh registration failed: ${e.runtimeType}',
+            );
+          }
+        }
+      });
+
+      final token = await _messaging.getToken();
+      debugPrint(
+        '[B11_FCM] getToken() returned (nonEmpty=${token != null && token.isNotEmpty})',
+      );
+      if (token != null && token.isNotEmpty && _activeUserId == userId) {
+        await repository.registerDeviceToken(
+          userId: userId,
+          token: token,
+          platform: _platform,
+          provider: 'fcm',
+        );
+      }
+
+      _foregroundSub = _messaging.onMessage.listen((message) {
+        if (_markSeenIfNew(message)) {
+          onForegroundMessage?.call(message);
+        }
+      });
+
+      _openedAppSub = _messaging.onMessageOpenedApp.listen((message) {
+        if (_markSeenIfNew(message)) {
+          _dispatchTap(message, onNotificationTap);
+        }
+      });
+
+      final initialMessage = await _messaging.getInitialMessage();
+      if (initialMessage != null && _markSeenIfNew(initialMessage)) {
+        _dispatchTap(initialMessage, onNotificationTap);
+      }
+    } catch (e) {
+      debugPrint('[B11_FCM] initializeForUser failed: ${e.runtimeType}');
+    } finally {
+      _isInitializing = false;
+    }
+  }
+
+  Future<void> unlinkForUser(String userId) async {
+    if (_isUnlinking || _unlinkedUsers.contains(userId)) {
+      if (_activeUserId == userId) {
+        _activeUserId = null;
+      }
+      await _disposeSubscriptions();
+      return;
+    }
+    _isUnlinking = true;
+    _unlinkedUsers.add(userId);
+    if (_activeUserId == userId) {
+      _activeUserId = null;
+    }
+    await _disposeSubscriptions();
+    try {
+      await repository
+          .unlinkDeviceTokens(userId: userId)
+          .timeout(const Duration(seconds: 3));
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('FCM token unlink skipped: $e');
+      }
+    } finally {
+      _isUnlinking = false;
+    }
+  }
+
+  bool _markSeenIfNew(RemoteMessage message) {
+    final msgId = message.messageId;
+    if (msgId == null || msgId.isEmpty) return true;
+    return _seenMessageIds.add(msgId);
+  }
+
+  void _dispatchTap(
+    RemoteMessage message,
+    void Function(NotificationTapDestination tap)? onNotificationTap,
+  ) {
+    if (onNotificationTap == null) return;
+    final resolved = resolveNotificationDestination(
+      type: message.data['type'] as String?,
+      referenceId: message.data['reference_id'] as String?,
+    );
+    onNotificationTap(resolved);
+  }
+
+  Future<void> _disposeSubscriptions() async {
+    await _tokenRefreshSub?.cancel();
+    _tokenRefreshSub = null;
+    await _foregroundSub?.cancel();
+    _foregroundSub = null;
+    await _openedAppSub?.cancel();
+    _openedAppSub = null;
+  }
+
+  Future<void> dispose() async {
+    _activeUserId = null;
+    await _disposeSubscriptions();
+  }
+}
+
+final fcmClientServiceProvider = Provider<FcmClientService>((ref) {
+  final service = FcmClientService(
+    repository: ref.watch(pushNotificationRepositoryProvider),
+  );
+  ref.onDispose(service.dispose);
+  return service;
+});
 
 final pushNotificationRepositoryProvider =
     Provider<PushNotificationRepository>((ref) {
