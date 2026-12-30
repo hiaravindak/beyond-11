@@ -9,6 +9,7 @@ import 'package:beyond_11/features/players/domain/audit_log_entry.dart';
 import 'package:beyond_11/features/players/domain/player_profile.dart';
 import 'package:beyond_11/features/players/domain/profile_edit_request.dart';
 import 'package:beyond_11/features/players/presentation/providers/player_providers.dart';
+import 'package:beyond_11/features/players/presentation/screens/edit_profile_request_screen.dart';
 import 'package:beyond_11/features/players/presentation/screens/player_detail_screen.dart';
 import 'package:beyond_11/features/players/presentation/screens/players_directory_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -215,6 +216,78 @@ void main() {
         requestId: 'req-1',
         decision: EditRequestStatus.approved,
         rejectionReason: null,
+      ),
+    ).called(1);
+  });
+
+  testWidgets(
+      'EditProfileRequestScreen uses structured dropdowns and shows Review Proposed Changes dialog',
+      (tester) async {
+    const player = PlayerProfile(
+      id: 'p2',
+      userId: 'u2',
+      fullName: 'Vikram',
+      jerseyName: 'VIK',
+      jerseyNumber: 7,
+      primaryRole: 'Batter',
+      battingStyle: 'Right Handed',
+      bowlingStyle: 'Right-arm Medium',
+      battingPosition: 'No. 4',
+    );
+    const contact = PrivatePlayerContact(phone: '+91 90000 00000');
+
+    when(
+      () => mockPlayerRepo.submitProfileEditRequest(
+        currentProfile: player,
+        currentContact: contact,
+        proposedChanges: any(named: 'proposedChanges'),
+        stagedPhotoBytes: any(named: 'stagedPhotoBytes'),
+        stagedPhotoExtension: any(named: 'stagedPhotoExtension'),
+      ),
+    ).thenAnswer((_) async {});
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const EditProfileRequestScreen(
+            player: player,
+            contact: contact,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Structured dropdowns should be present (4 DropdownButtonFormFields).
+    expect(find.byType(DropdownButtonFormField<String>), findsNWidgets(4));
+
+    // Change Primary Role via dropdown from Batter -> All-Rounder.
+    await tester.tap(find.text('Batter').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All-Rounder').last);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Submit Changes for Approval'));
+    await tester.tap(find.text('Submit Changes for Approval'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Review Proposed Changes'), findsOneWidget);
+    expect(find.text('• Primary Role: All-Rounder'), findsOneWidget);
+
+    await tester.tap(find.text('Submit Request'));
+    await tester.pumpAndSettle();
+
+    verify(
+      () => mockPlayerRepo.submitProfileEditRequest(
+        currentProfile: player,
+        currentContact: contact,
+        proposedChanges: any(named: 'proposedChanges'),
+        stagedPhotoBytes: null,
+        stagedPhotoExtension: null,
       ),
     ).called(1);
   });

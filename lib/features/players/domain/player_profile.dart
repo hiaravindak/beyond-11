@@ -1,3 +1,48 @@
+/// Shared canonical option lists for BEYOND 11 player profiles so Admin and
+/// Player forms use identical structured values.
+abstract final class PlayerProfileOptions {
+  static const List<String> primaryRoles = [
+    'Batter',
+    'Bowler',
+    'All-Rounder',
+    'Wicketkeeper-Batter',
+    'Wicketkeeper',
+  ];
+
+  static const List<String> battingStyles = [
+    'Right Handed',
+    'Left Handed',
+  ];
+
+  static const List<String> bowlingStyles = [
+    'Right-arm Fast',
+    'Right-arm Medium',
+    'Right-arm Off-Spin',
+    'Right-arm Leg-Spin',
+    'Left-arm Fast',
+    'Left-arm Medium',
+    'Left-arm Orthodox',
+    'Left-arm Chinaman',
+    'Does Not Bowl',
+  ];
+
+  static const List<String> battingPositions = [
+    'Opener',
+    'Top Order',
+    'No. 3',
+    'No. 4',
+    'Middle Order',
+    'Finisher',
+    'Lower Order',
+  ];
+
+  static List<String> withCurrent(List<String> base, String current) {
+    final trimmed = current.trim();
+    if (trimmed.isEmpty || base.contains(trimmed)) return base;
+    return [trimmed, ...base];
+  }
+}
+
 /// Publicly visible BEYOND 11 player profile and aggregated match statistics.
 ///
 /// Private contact fields live separately in [PrivatePlayerContact].

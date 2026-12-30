@@ -109,6 +109,11 @@ class SupabasePlayerRepository implements PlayerRepository {
     };
 
     final changes = Map<String, dynamic>.from(proposedChanges);
+    final proposedRole = changes['primaryRole'] as String?;
+    if (proposedRole != null &&
+        !PlayerProfileOptions.primaryRoles.contains(proposedRole.trim())) {
+      throw const PlayerFailure('Invalid Primary Role selected.');
+    }
     if (stagedPhotoBytes != null) {
       final pendingRows = await client
           .from('profile_edit_requests')
@@ -177,6 +182,9 @@ class SupabasePlayerRepository implements PlayerRepository {
     String? phone,
   }) async {
     final normalizedEmail = normalizeOptionalEmail(email);
+    if (!PlayerProfileOptions.primaryRoles.contains(primaryRole.trim())) {
+      throw const PlayerFailure('Invalid Primary Role selected.');
+    }
     try {
       final inserted = await client
           .from('players')
@@ -408,10 +416,35 @@ class SupabasePlayerRepository implements PlayerRepository {
         'isActive': 'is_active',
         'authorizedEmail': 'authorized_email',
       };
+      const allowedColumns = <String>{
+        'full_name',
+        'jersey_name',
+        'jersey_number',
+        'primary_role',
+        'batting_style',
+        'bowling_style',
+        'batting_position',
+        'date_of_birth',
+        'inspiration',
+        'photo_url',
+        'is_active',
+        'authorized_email',
+      };
 
       for (final entry in publicFields.entries) {
         final col = keyMap[entry.key] ?? entry.key;
-        updateData[col] = entry.value;
+        if (!allowedColumns.contains(col)) continue;
+        if (col == 'primary_role') {
+          final roleVal = (entry.value as String?)?.trim() ?? '';
+          if (!PlayerProfileOptions.primaryRoles.contains(roleVal)) {
+            throw const PlayerFailure('Invalid Primary Role selected.');
+          }
+          updateData[col] = roleVal;
+        } else if (col == 'authorized_email') {
+          updateData[col] = normalizeOptionalEmail(entry.value as String?);
+        } else {
+          updateData[col] = entry.value;
+        }
       }
 
       if (photoBytes != null) {

@@ -1,10 +1,13 @@
 package com.beyond11.beyond_11
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -16,6 +19,27 @@ import java.security.MessageDigest
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "com.beyond11.beyond_11/updater"
+        private const val NOTIF_CHANNEL_ID = "beyond11_team_updates"
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        createNotificationChannel()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                NOTIF_CHANNEL_ID,
+                "BEYOND 11 Team Updates",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Match schedules, reminders, announcements, and profile approval alerts."
+                enableVibration(true)
+            }
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.createNotificationChannel(channel)
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

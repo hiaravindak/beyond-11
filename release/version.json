@@ -1,12 +1,12 @@
 {
-  "latestVersionName": "1.0.2",
-  "latestVersionCode": 3,
+  "latestVersionName": "1.0.3",
+  "latestVersionCode": 4,
   "minSupportedVersionCode": 1,
   "mandatory": false,
   "mandatoryReason": "",
-  "apkUrl": "https://github.com/hiaravindak/beyond-11/releases/download/v1.0.2/beyond11-v1.0.2-release.apk",
-  "releaseNotes": "BEYOND 11 v1.0.2: Persistent login & session recovery, FCM HTTP v1 push notifications & admin profile-request alerts, mark-all-read & tap navigation, server-side 2-day/1-day match reminders, and live boundary/wicket/hat-trick celebrations.",
-  "publishedAt": "2026-12-30T22:30:00Z",
+  "apkUrl": "https://github.com/hiaravindak/beyond-11/releases/download/v1.0.3/beyond11-v1.0.3-release.apk",
+  "releaseNotes": "BEYOND 11 v1.0.3: Fixed Priority 0 Primary Role update (removed invalid is_super_admin column from players updates), added Android high-importance NotificationChannel creation, unified Player & Admin profile dropdowns with Review Proposed Changes summary, and verified 118/118 tests.",
+  "publishedAt": "2026-12-30T23:05:00Z",
   "iosTestFlightUrl": "",
   "iosAppStoreUrl": ""
 }

@@ -36,7 +36,6 @@ class _AddPlayerScreenState extends ConsumerState<AddPlayerScreen> {
   late String _bowlingStyle;
   late String _battingPosition;
   late bool _isActive;
-  late bool _isSuperAdmin;
 
   bool get _isEditing => widget.existingPlayer != null;
 
@@ -57,12 +56,11 @@ class _AddPlayerScreenState extends ConsumerState<AddPlayerScreen> {
     _inspirationCtrl = TextEditingController(text: p?.inspiration ?? '');
     _phoneCtrl = TextEditingController(text: c?.phone ?? '');
 
-    _primaryRole = p?.primaryRole ?? 'All-Rounder';
-    _battingStyle = p?.battingStyle ?? 'Right Handed';
+    _primaryRole = p?.primaryRole ?? PlayerProfileOptions.primaryRoles[2];
+    _battingStyle = p?.battingStyle ?? PlayerProfileOptions.battingStyles.first;
     _bowlingStyle = p?.bowlingStyle ?? 'Right-arm Medium';
     _battingPosition = p?.battingPosition ?? 'No. 4';
     _isActive = p?.isActive ?? true;
-    _isSuperAdmin = p?.isSuperAdmin ?? false;
   }
 
   @override
@@ -109,7 +107,6 @@ class _AddPlayerScreenState extends ConsumerState<AddPlayerScreen> {
                   ? null
                   : _inspirationCtrl.text.trim(),
               'is_active': _isActive,
-              'is_super_admin': _isSuperAdmin,
             },
             privateContactFields: {
               'email': _emailCtrl.text.trim().isEmpty
@@ -273,22 +270,14 @@ class _AddPlayerScreenState extends ConsumerState<AddPlayerScreen> {
               DropdownButtonFormField<String>(
                 initialValue: _primaryRole,
                 decoration: const InputDecoration(labelText: 'Primary Role'),
-                items: const [
-                  DropdownMenuItem(value: 'Batter', child: Text('Batter')),
-                  DropdownMenuItem(value: 'Bowler', child: Text('Bowler')),
-                  DropdownMenuItem(
-                    value: 'All-Rounder',
-                    child: Text('All-Rounder'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'Wicketkeeper-Batter',
-                    child: Text('Wicketkeeper-Batter'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'Wicketkeeper',
-                    child: Text('Wicketkeeper'),
-                  ),
-                ],
+                items: PlayerProfileOptions.withCurrent(
+                  PlayerProfileOptions.primaryRoles,
+                  _primaryRole,
+                )
+                    .map(
+                      (r) => DropdownMenuItem(value: r, child: Text(r)),
+                    )
+                    .toList(),
                 onChanged: (v) =>
                     setState(() => _primaryRole = v ?? _primaryRole),
               ),
@@ -296,38 +285,72 @@ class _AddPlayerScreenState extends ConsumerState<AddPlayerScreen> {
               DropdownButtonFormField<String>(
                 initialValue: _battingStyle,
                 decoration: const InputDecoration(labelText: 'Batting Style'),
-                items: const [
-                  DropdownMenuItem(
-                    value: 'Right Handed',
-                    child: Text('Right Handed'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'Left Handed',
-                    child: Text('Left Handed'),
-                  ),
-                ],
+                items: PlayerProfileOptions.withCurrent(
+                  PlayerProfileOptions.battingStyles,
+                  _battingStyle,
+                )
+                    .map(
+                      (s) => DropdownMenuItem(value: s, child: Text(s)),
+                    )
+                    .toList(),
                 onChanged: (v) =>
                     setState(() => _battingStyle = v ?? _battingStyle),
               ),
               const SizedBox(height: AppSpacing.sm),
-              TextFormField(
+              DropdownButtonFormField<String>(
                 initialValue: _bowlingStyle,
                 decoration: const InputDecoration(labelText: 'Bowling Style'),
-                onChanged: (v) => _bowlingStyle = v,
+                items: PlayerProfileOptions.withCurrent(
+                  PlayerProfileOptions.bowlingStyles,
+                  _bowlingStyle,
+                )
+                    .map(
+                      (s) => DropdownMenuItem(value: s, child: Text(s)),
+                    )
+                    .toList(),
+                onChanged: (v) =>
+                    setState(() => _bowlingStyle = v ?? _bowlingStyle),
               ),
               const SizedBox(height: AppSpacing.sm),
-              TextFormField(
+              DropdownButtonFormField<String>(
                 initialValue: _battingPosition,
                 decoration:
                     const InputDecoration(labelText: 'Batting Position'),
-                onChanged: (v) => _battingPosition = v,
+                items: PlayerProfileOptions.withCurrent(
+                  PlayerProfileOptions.battingPositions,
+                  _battingPosition,
+                )
+                    .map(
+                      (p) => DropdownMenuItem(value: p, child: Text(p)),
+                    )
+                    .toList(),
+                onChanged: (v) =>
+                    setState(() => _battingPosition = v ?? _battingPosition),
               ),
               const SizedBox(height: AppSpacing.sm),
               TextFormField(
                 controller: _dobCtrl,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Date of Birth (Optional)',
                   hintText: 'YYYY-MM-DD',
+                  suffixIcon: IconButton(
+                    tooltip: 'Pick Date',
+                    icon: const Icon(Icons.calendar_today_outlined),
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate:
+                            DateTime.tryParse(_dobCtrl.text.trim()) ??
+                                DateTime(2000, 1, 1),
+                        firstDate: DateTime(1950),
+                        lastDate: DateTime.now(),
+                      );
+                      if (picked != null) {
+                        _dobCtrl.text =
+                            '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+                      }
+                    },
+                  ),
                 ),
               ),
               const SizedBox(height: AppSpacing.sm),
@@ -347,15 +370,6 @@ class _AddPlayerScreenState extends ConsumerState<AddPlayerScreen> {
                   ),
                   value: _isActive,
                   onChanged: (v) => setState(() => _isActive = v),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Super Admin Permissions'),
-                  subtitle: const Text(
-                    'Grants access to the BEYOND 11 Admin Console.',
-                  ),
-                  value: _isSuperAdmin,
-                  onChanged: (v) => setState(() => _isSuperAdmin = v),
                 ),
               ],
               const SizedBox(height: AppSpacing.lg),

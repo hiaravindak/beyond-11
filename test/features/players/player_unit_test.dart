@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:beyond_11/core/storage/storage_url_service.dart';
 import 'package:beyond_11/features/players/data/player_repository.dart';
 import 'package:beyond_11/features/players/data/supabase_player_repository.dart';
 import 'package:beyond_11/features/players/domain/player_profile.dart';
@@ -6,8 +9,35 @@ import 'package:beyond_11/features/players/presentation/providers/player_provide
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 class MockPlayerRepository extends Mock implements PlayerRepository {}
+
+class _MockSupabaseClient extends Mock implements SupabaseClient {}
+
+class _MockSupabaseQueryBuilder extends Mock implements SupabaseQueryBuilder {}
+
+class _MockStorageUrlService extends Mock implements StorageUrlService {}
+
+class _FakeFilterBuilder extends Fake
+    implements PostgrestFilterBuilder<dynamic> {
+  _FakeFilterBuilder(this.onEq);
+  final void Function(String column, Object value) onEq;
+
+  @override
+  PostgrestFilterBuilder<dynamic> eq(String column, Object value) {
+    onEq(column, value);
+    return this;
+  }
+
+  @override
+  Future<R> then<R>(
+    FutureOr<R> Function(dynamic value) onValue, {
+    Function? onError,
+  }) {
+    return Future<dynamic>.value(null).then(onValue, onError: onError);
+  }
+}
 
 void main() {
   group('computeProfileDiff', () {
@@ -168,6 +198,70 @@ void main() {
           '  Beyond11.Player@Gmail.COM  ',
         ),
         'beyond11.player@gmail.com',
+      );
+    });
+  });
+
+  group('Priority 0: Primary Role update & schema safety', () {
+    test('updatePlayerDirect strips is_super_admin and updates primary_role cleanly', () async {
+      final client = _MockSupabaseClient();
+      final playersTable = _MockSupabaseQueryBuilder();
+      final storage = _MockStorageUrlService();
+
+      Map<String, dynamic>? capturedUpdate;
+      String? capturedEqId;
+
+      when(() => client.from('players')).thenAnswer((_) => playersTable);
+      when(() => playersTable.update(any())).thenAnswer((inv) {
+        capturedUpdate =
+            Map<String, dynamic>.from(inv.positionalArguments.first as Map);
+        return _FakeFilterBuilder((col, val) {
+          if (col == 'id') capturedEqId = val as String;
+        });
+      });
+
+      final repo = SupabasePlayerRepository(client: client, storage: storage);
+      await repo.updatePlayerDirect(
+        playerId: 'p-1',
+        publicFields: {
+          'primary_role': 'Wicketkeeper-Batter',
+          'is_super_admin': true,
+          'authorized_email': '  Player@Beyond11.COM  ',
+        },
+      );
+
+      expect(capturedEqId, 'p-1');
+      expect(capturedUpdate, isNotNull);
+      expect(capturedUpdate!.containsKey('is_super_admin'), isFalse);
+      expect(capturedUpdate!['primary_role'], 'Wicketkeeper-Batter');
+      expect(capturedUpdate!['authorized_email'], 'player@beyond11.com');
+    });
+
+    test('updatePlayerDirect and createPlayerAccount reject invalid primary_role', () async {
+      final client = _MockSupabaseClient();
+      final storage = _MockStorageUrlService();
+      final repo = SupabasePlayerRepository(client: client, storage: storage);
+
+      await expectLater(
+        () => repo.updatePlayerDirect(
+          playerId: 'p-1',
+          publicFields: {'primary_role': 'InvalidRole'},
+        ),
+        throwsA(isA<PlayerFailure>()),
+      );
+
+      await expectLater(
+        () => repo.createPlayerAccount(
+          email: '',
+          fullName: 'Test Player',
+          jerseyName: 'TEST',
+          jerseyNumber: 99,
+          primaryRole: 'InvalidRole',
+          battingStyle: 'Right Handed',
+          bowlingStyle: 'Right-arm Medium',
+          battingPosition: 'No. 4',
+        ),
+        throwsA(isA<PlayerFailure>()),
       );
     });
   });
