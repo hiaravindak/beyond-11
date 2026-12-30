@@ -1,0 +1,221 @@
+import 'package:beyond_11/core/theme/app_theme.dart';
+import 'package:beyond_11/features/admin/presentation/screens/profile_approval_requests_screen.dart';
+import 'package:beyond_11/features/auth/data/auth_repository.dart';
+import 'package:beyond_11/features/auth/domain/app_user.dart';
+import 'package:beyond_11/features/auth/domain/user_role.dart';
+import 'package:beyond_11/features/auth/presentation/providers/auth_providers.dart';
+import 'package:beyond_11/features/players/data/player_repository.dart';
+import 'package:beyond_11/features/players/domain/audit_log_entry.dart';
+import 'package:beyond_11/features/players/domain/player_profile.dart';
+import 'package:beyond_11/features/players/domain/profile_edit_request.dart';
+import 'package:beyond_11/features/players/presentation/providers/player_providers.dart';
+import 'package:beyond_11/features/players/presentation/screens/player_detail_screen.dart';
+import 'package:beyond_11/features/players/presentation/screens/players_directory_screen.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mocktail/mocktail.dart';
+
+class MockPlayerRepository extends Mock implements PlayerRepository {}
+
+class MockAuthRepository extends Mock implements AuthRepository {}
+
+void main() {
+  late MockPlayerRepository mockPlayerRepo;
+  late MockAuthRepository mockAuthRepo;
+
+  setUpAll(() {
+    registerFallbackValue(EditRequestStatus.approved);
+  });
+
+  setUp(() {
+    mockPlayerRepo = MockPlayerRepository();
+    mockAuthRepo = MockAuthRepository();
+    when(() => mockPlayerRepo.watchAuditLogs())
+        .thenAnswer((_) => Stream.value(const <AuditLogEntry>[]));
+  });
+
+  testWidgets('PlayersDirectoryScreen displays squad members', (tester) async {
+    when(() => mockPlayerRepo.watchPlayers()).thenAnswer(
+      (_) => Stream.value(const [
+        PlayerProfile(
+          id: 'ak',
+          fullName: 'AK',
+          jerseyName: 'AK',
+          jerseyNumber: 33,
+          primaryRole: 'All-Rounder',
+          battingStyle: 'Right Handed',
+          bowlingStyle: 'Right-arm Medium',
+          battingPosition: 'No. 4',
+        ),
+      ]),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const Scaffold(body: PlayersDirectoryScreen()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('AK'), findsWidgets);
+    expect(find.text('#33'), findsOneWidget);
+  });
+
+  testWidgets(
+      'PlayerDetailScreen hides private contact from other players',
+      (tester) async {
+    const viewingPlayer = AppUser(
+      uid: 'p2',
+      email: 'p2@beyond11.com',
+      displayName: 'Vikram',
+      role: UserRole.player,
+      jerseyNumber: 7,
+    );
+
+    when(() => mockAuthRepo.authStateChanges())
+        .thenAnswer((_) => Stream.value(viewingPlayer));
+    when(() => mockPlayerRepo.watchPlayer('p1')).thenAnswer(
+      (_) => Stream.value(const PlayerProfile(
+        id: 'p1',
+        fullName: 'AK',
+        jerseyName: 'AK',
+        jerseyNumber: 33,
+        primaryRole: 'All-Rounder',
+        battingStyle: 'Right Handed',
+        bowlingStyle: 'Right-arm Medium',
+        battingPosition: 'No. 4',
+      )),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(mockAuthRepo),
+          playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const PlayerDetailScreen(playerId: 'p1'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Private Contact Information'), findsNothing);
+    expect(find.text('Request Profile Edit'), findsNothing);
+  });
+
+  testWidgets(
+      'PlayerDetailScreen grants edit access when player.userId matches auth uid',
+      (tester) async {
+    const viewingPlayer = AppUser(
+      uid: 'auth-uid-7',
+      email: 'vikram@beyond11.com',
+      displayName: 'Vikram',
+      role: UserRole.player,
+      jerseyNumber: 7,
+    );
+
+    when(() => mockAuthRepo.authStateChanges())
+        .thenAnswer((_) => Stream.value(viewingPlayer));
+    when(() => mockPlayerRepo.watchPlayer('player-uuid-7')).thenAnswer(
+      (_) => Stream.value(const PlayerProfile(
+        id: 'player-uuid-7',
+        userId: 'auth-uid-7',
+        fullName: 'Vikram',
+        jerseyName: 'VIK',
+        jerseyNumber: 7,
+        primaryRole: 'Bowler',
+        battingStyle: 'Right Handed',
+        bowlingStyle: 'Right-arm Fast',
+        battingPosition: 'No. 8',
+      )),
+    );
+    when(() => mockPlayerRepo.watchPrivateContact('player-uuid-7')).thenAnswer(
+      (_) => Stream.value(const PrivatePlayerContact(email: 'vikram@beyond11.com')),
+    );
+    when(() => mockPlayerRepo.watchPlayerEditRequests('player-uuid-7'))
+        .thenAnswer((_) => Stream.value(const <ProfileEditRequest>[]));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(mockAuthRepo),
+          playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const PlayerDetailScreen(playerId: 'player-uuid-7'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Request Profile Edit'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Private Contact Information'),
+      300,
+    );
+    expect(find.text('Private Contact Information'), findsOneWidget);
+  });
+
+  testWidgets(
+      'ProfileApprovalRequestsScreen shows Old vs New and approves request',
+      (tester) async {
+    when(() => mockPlayerRepo.watchAllEditRequests()).thenAnswer(
+      (_) => Stream.value([
+        ProfileEditRequest(
+          id: 'req-1',
+          playerId: 'p2',
+          playerName: 'Vikram',
+          previousValues: const {'battingPosition': 'No. 8'},
+          changes: const {'battingPosition': 'No. 6'},
+          status: EditRequestStatus.pending,
+          submittedAt: DateTime(2026, 12, 29),
+        ),
+      ]),
+    );
+    when(
+      () => mockPlayerRepo.reviewProfileEditRequest(
+        requestId: 'req-1',
+        decision: EditRequestStatus.approved,
+        rejectionReason: null,
+      ),
+    ).thenAnswer((_) async {});
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          home: const ProfileApprovalRequestsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Vikram'), findsOneWidget);
+    expect(find.text('Old: No. 8'), findsOneWidget);
+    expect(find.text('New: No. 6'), findsOneWidget);
+
+    await tester.tap(find.text('Approve'));
+    await tester.pumpAndSettle();
+
+    verify(
+      () => mockPlayerRepo.reviewProfileEditRequest(
+        requestId: 'req-1',
+        decision: EditRequestStatus.approved,
+        rejectionReason: null,
+      ),
+    ).called(1);
+  });
+}

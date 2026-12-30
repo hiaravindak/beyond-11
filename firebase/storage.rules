@@ -1,0 +1,41 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && request.auth.token.role == 'super_admin';
+    }
+
+    function isValidImage() {
+      return request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Official player photos: readable by team, writable only by Super Admin.
+    match /players/{playerId}/{allPaths=**} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin() && isValidImage();
+    }
+
+    // Player-submitted photo change staging: player can upload to their own staging folder.
+    match /profile_requests/{userId}/{allPaths=**} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && request.auth.uid == userId);
+      allow write: if isAuthenticated() && request.auth.uid == userId && isValidImage();
+    }
+
+    // Announcements & performance cards: readable by team, writable only by Super Admin.
+    match /announcements/{allPaths=**} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin() && isValidImage();
+    }
+
+    match /performance_cards/{allPaths=**} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin() && isValidImage();
+    }
+  }
+}

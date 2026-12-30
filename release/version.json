@@ -1,0 +1,12 @@
+{
+  "latestVersionName": "1.0.0",
+  "latestVersionCode": 1,
+  "minSupportedVersionCode": 1,
+  "mandatory": false,
+  "mandatoryReason": "",
+  "apkUrl": "https://github.com/OWNER/REPO/releases/download/v1.0.0/beyond11-v1.0.0-release.apk",
+  "releaseNotes": "Official BEYOND 11 team release with Midnight Navy & Championship Gold branding, live scoring, PDF scorecards, and fresh season setup.",
+  "publishedAt": "2026-12-30T14:00:00Z",
+  "iosTestFlightUrl": "",
+  "iosAppStoreUrl": ""
+}
