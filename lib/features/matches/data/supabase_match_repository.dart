@@ -1,7 +1,26 @@
+import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/notifications/push_notification_service.dart';
 import '../domain/cricket_match.dart';
 import 'match_repository.dart';
+
+/// Builds a stable, cross-restart deterministic idempotency key for match
+/// schedule/status notifications without relying on Dart `String.hashCode`.
+@visibleForTesting
+String buildMatchNotificationIdempotencyKey({
+  required String kind,
+  required String matchId,
+  required DateTime matchDateUtc,
+  String? venue,
+}) {
+  final ts = matchDateUtc.toUtc().millisecondsSinceEpoch;
+  final cleanVenue = venue?.trim().toLowerCase() ?? '';
+  if (cleanVenue.isEmpty) {
+    return '$kind:$matchId:$ts';
+  }
+  return '$kind:$matchId:$ts:${Uri.encodeComponent(cleanVenue)}';
+}
 
 class SupabaseMatchRepository implements MatchRepository {
   SupabaseMatchRepository({required this.client});
@@ -86,6 +105,25 @@ class SupabaseMatchRepository implements MatchRepository {
     final matchBody =
         'BEYOND 11 vs ${opponent.trim()} at ${venue.trim()} ($overs overs).';
 
+    await _notifyActiveTeamMembers(
+      matchId: matchId,
+      title: matchTitle,
+      body: matchBody,
+      idempotencyKey: buildMatchNotificationIdempotencyKey(
+        kind: 'match_scheduled',
+        matchId: matchId,
+        matchDateUtc: matchDate,
+      ),
+    );
+    return matchId;
+  }
+
+  Future<void> _notifyActiveTeamMembers({
+    required String matchId,
+    required String title,
+    required String body,
+    required String idempotencyKey,
+  }) async {
     try {
       final users = await client
           .from('users')
@@ -112,8 +150,8 @@ class SupabaseMatchRepository implements MatchRepository {
             .map(
               (uid) => {
                 'recipient_user_id': uid,
-                'title': matchTitle,
-                'body': matchBody,
+                'title': title,
+                'body': body,
                 'type': 'match_scheduled',
                 'reference_id': matchId,
                 'is_read': false,
@@ -124,20 +162,23 @@ class SupabaseMatchRepository implements MatchRepository {
           await client.from('notifications').insert(rows);
         }
       }
-    } catch (_) {}
-
-    try {
-      await client.functions.invoke(
-        'send-push-notification',
-        body: {
-          'type': 'match_scheduled',
-          'title': matchTitle,
-          'body': matchBody,
-          'reference_id': matchId,
-        },
+    } catch (e) {
+      debugPrint(
+        '[B11_PUSH] match in-app notification fan-out failed: ${e.runtimeType}',
       );
-    } catch (_) {}
-    return matchId;
+    }
+
+    await invokePushNotificationSafely(
+      client,
+      contextLabel: 'match_scheduled($matchId)',
+      body: {
+        'type': 'match_scheduled',
+        'title': title,
+        'body': body,
+        'reference_id': matchId,
+        'idempotency_key': idempotencyKey,
+      },
+    );
   }
 
   @override
@@ -165,6 +206,17 @@ class SupabaseMatchRepository implements MatchRepository {
     String? backupScorerId,
     String? backupScorerUserId,
   }) async {
+    Map<String, dynamic>? previous;
+    try {
+      previous = await client
+          .from('matches')
+          .select('match_date, venue, status')
+          .eq('id', matchId)
+          .maybeSingle();
+    } catch (_) {
+      previous = null;
+    }
+
     await client.from('matches').update({
       'title': title.trim(),
       'opponent': opponent.trim(),
@@ -188,6 +240,48 @@ class SupabaseMatchRepository implements MatchRepository {
       'backup_scorer_id': ?backupScorerId,
       'backup_scorer_user_id': ?backupScorerUserId,
     }).eq('id', matchId);
+
+    if (previous != null) {
+      final prevStatus = previous['status'] as String?;
+      final prevVenue = (previous['venue'] as String?)?.trim();
+      final prevDate = DateTime.tryParse(
+        previous['match_date'] as String? ?? '',
+      )?.toUtc();
+      final newDateUtc = matchDate.toUtc();
+      final statusChangedToCancelled =
+          prevStatus != status.name &&
+          (status == MatchStatus.cancelled || status == MatchStatus.abandoned);
+      final scheduleChanged =
+          (prevDate != null && prevDate != newDateUtc) ||
+          (prevVenue != null && prevVenue != venue.trim());
+
+      if (statusChangedToCancelled) {
+        final label = status == MatchStatus.cancelled ? 'Cancelled' : 'Abandoned';
+        await _notifyActiveTeamMembers(
+          matchId: matchId,
+          title: 'Match $label: ${title.trim()}',
+          body: 'BEYOND 11 vs ${opponent.trim()} has been marked $label.',
+          idempotencyKey: buildMatchNotificationIdempotencyKey(
+            kind: 'match_${status.name}',
+            matchId: matchId,
+            matchDateUtc: newDateUtc,
+          ),
+        );
+      } else if (scheduleChanged) {
+        await _notifyActiveTeamMembers(
+          matchId: matchId,
+          title: 'Match Updated: ${title.trim()}',
+          body:
+              'BEYOND 11 vs ${opponent.trim()} schedule/venue updated to ${venue.trim()}.',
+          idempotencyKey: buildMatchNotificationIdempotencyKey(
+            kind: 'match_updated',
+            matchId: matchId,
+            matchDateUtc: newDateUtc,
+            venue: venue,
+          ),
+        );
+      }
+    }
   }
 
   @override

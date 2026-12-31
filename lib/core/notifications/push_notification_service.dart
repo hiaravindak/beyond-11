@@ -9,6 +9,45 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../features/auth/presentation/providers/auth_providers.dart';
 
+/// Invokes the `send-push-notification` Edge Function with a single bounded
+/// retry for transient errors when an `idempotency_key` is present, and logs
+/// failures safely without throwing or blocking primary business operations.
+Future<bool> invokePushNotificationSafely(
+  SupabaseClient client, {
+  required Map<String, dynamic> body,
+  required String contextLabel,
+  Duration retryDelay = const Duration(milliseconds: 400),
+}) async {
+  final hasIdempotencyKey =
+      (body['idempotency_key'] as String?)?.trim().isNotEmpty ?? false;
+  final maxAttempts = hasIdempotencyKey ? 2 : 1;
+
+  for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await client.functions.invoke('send-push-notification', body: body);
+      return true;
+    } on FunctionException catch (e) {
+      debugPrint(
+        '[B11_PUSH] $contextLabel attempt $attempt/$maxAttempts failed '
+        '(status=${e.status})',
+      );
+      // Do not retry 4xx client/authorization errors (e.g. 400, 401, 403).
+      if (e.status >= 400 && e.status < 500) {
+        return false;
+      }
+    } catch (e) {
+      debugPrint(
+        '[B11_PUSH] $contextLabel attempt $attempt/$maxAttempts failed '
+        '(${e.runtimeType})',
+      );
+    }
+    if (attempt < maxAttempts) {
+      await Future<void>.delayed(retryDelay);
+    }
+  }
+  return false;
+}
+
 enum PushNotificationEventType {
   matchScheduled('match_scheduled'),
   matchLive('match_live'),
@@ -356,6 +395,7 @@ class FcmClientService {
   String? _activeUserId;
   bool _isInitializing = false;
   bool _isUnlinking = false;
+  bool _hasRegisteredToken = false;
   AuthorizationStatus? _lastPermissionStatus;
   final Set<String> _unlinkedUsers = <String>{};
   final Set<String> _seenMessageIds = <String>{};
@@ -381,12 +421,16 @@ class FcmClientService {
     void Function(RemoteMessage message)? onForegroundMessage,
     void Function(NotificationTapDestination tap)? onNotificationTap,
   }) async {
-    if (_activeUserId == userId || _isInitializing) return;
+    if (_isInitializing) return;
+    if (_activeUserId == userId && _hasRegisteredToken) return;
     _isInitializing = true;
     debugPrint('[B11_FCM] initializeForUser started (platform=$_platform)');
 
     try {
       await _disposeSubscriptions();
+      if (_activeUserId != userId) {
+        _hasRegisteredToken = false;
+      }
       _activeUserId = userId;
       _unlinkedUsers.remove(userId);
 
@@ -410,6 +454,7 @@ class FcmClientService {
               platform: _platform,
               provider: 'fcm',
             );
+            _hasRegisteredToken = true;
           } catch (e) {
             debugPrint(
               '[B11_FCM] token refresh registration failed: ${e.runtimeType}',
@@ -429,6 +474,7 @@ class FcmClientService {
           platform: _platform,
           provider: 'fcm',
         );
+        _hasRegisteredToken = true;
       }
 
       _foregroundSub = _messaging.onMessage.listen((message) {
@@ -466,6 +512,7 @@ class FcmClientService {
     _unlinkedUsers.add(userId);
     if (_activeUserId == userId) {
       _activeUserId = null;
+      _hasRegisteredToken = false;
     }
     await _disposeSubscriptions();
     try {
@@ -510,6 +557,7 @@ class FcmClientService {
 
   Future<void> dispose() async {
     _activeUserId = null;
+    _hasRegisteredToken = false;
     await _disposeSubscriptions();
   }
 }

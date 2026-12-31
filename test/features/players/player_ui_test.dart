@@ -541,4 +541,260 @@ void main() {
 
     expect(find.text('Delete Player'), findsNothing);
   });
+
+  group('PlayerDetailScreen email fallback and privacy', () {
+    testWidgets(
+        'uses contact.email first, then authorizedEmail, then owner currentUser.email, else Pending',
+        (tester) async {
+      const ownerUser = AppUser(
+        uid: 'auth-uid-7',
+        email: 'session@beyond11.com',
+        displayName: 'Vikram',
+        role: UserRole.player,
+        jerseyNumber: 7,
+      );
+
+      Future<void> pumpProfile({
+        required PlayerProfile player,
+        required PrivatePlayerContact contact,
+        AppUser user = ownerUser,
+      }) async {
+        when(() => mockAuthRepo.authStateChanges())
+            .thenAnswer((_) => Stream.value(user));
+        when(() => mockPlayerRepo.watchPlayer('player-uuid-7'))
+            .thenAnswer((_) => Stream.value(player));
+        when(() => mockPlayerRepo.watchPrivateContact('player-uuid-7'))
+            .thenAnswer((_) => Stream.value(contact));
+        when(() => mockPlayerRepo.watchPlayerEditRequests('player-uuid-7'))
+            .thenAnswer((_) => Stream.value(const <ProfileEditRequest>[]));
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: UniqueKey(),
+            overrides: [
+              authRepositoryProvider.overrideWithValue(mockAuthRepo),
+              playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light,
+              home: const PlayerDetailScreen(playerId: 'player-uuid-7'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.text('Private Contact Information'),
+          300,
+        );
+      }
+
+      const basePlayer = PlayerProfile(
+        id: 'player-uuid-7',
+        userId: 'auth-uid-7',
+        authorizedEmail: 'authorized@beyond11.com',
+        fullName: 'Vikram',
+        jerseyName: 'VIK',
+        jerseyNumber: 7,
+        primaryRole: 'Bowler',
+        battingStyle: 'Right Handed',
+        bowlingStyle: 'Right-arm Fast',
+        battingPosition: 'No. 8',
+      );
+
+      // 1. contact.email takes priority over authorizedEmail and currentUser.email
+      await pumpProfile(
+        player: basePlayer,
+        contact: const PrivatePlayerContact(email: '  contact@beyond11.com  '),
+      );
+      expect(find.text('contact@beyond11.com'), findsOneWidget);
+      expect(find.text('authorized@beyond11.com'), findsNothing);
+
+      // 2. Falls back to authorizedEmail when contact.email is null/whitespace
+      await pumpProfile(
+        player: basePlayer,
+        contact: const PrivatePlayerContact(email: '   '),
+      );
+      expect(find.text('authorized@beyond11.com'), findsOneWidget);
+
+      // 3. Falls back to currentUser.email for owner when both are null/empty
+      await pumpProfile(
+        player: const PlayerProfile(
+          id: 'player-uuid-7',
+          userId: 'auth-uid-7',
+          authorizedEmail: '  ',
+          fullName: 'Vikram',
+          jerseyName: 'VIK',
+          jerseyNumber: 7,
+          primaryRole: 'Bowler',
+          battingStyle: 'Right Handed',
+          bowlingStyle: 'Right-arm Fast',
+          battingPosition: 'No. 8',
+        ),
+        contact: const PrivatePlayerContact(),
+      );
+      expect(find.text('session@beyond11.com'), findsOneWidget);
+
+      // 4. Displays Pending when all email sources are empty
+      await pumpProfile(
+        player: const PlayerProfile(
+          id: 'player-uuid-7',
+          userId: 'auth-uid-7',
+          fullName: 'Vikram',
+          jerseyName: 'VIK',
+          jerseyNumber: 7,
+          primaryRole: 'Bowler',
+          battingStyle: 'Right Handed',
+          bowlingStyle: 'Right-arm Fast',
+          battingPosition: 'No. 8',
+        ),
+        contact: const PrivatePlayerContact(),
+        user: const AppUser(
+          uid: 'auth-uid-7',
+          email: '  ',
+          displayName: 'Vikram',
+          role: UserRole.player,
+          jerseyNumber: 7,
+        ),
+      );
+      expect(find.text('Private Contact Information'), findsOneWidget);
+      // Both Email and Phone are 'Pending' here.
+      expect(find.text('Pending'), findsNWidgets(2));
+    });
+
+    testWidgets(
+        'admin viewing another player sees authorizedEmail fallback but never admin email',
+        (tester) async {
+      const adminUser = AppUser(
+        uid: 'admin-uid',
+        email: 'ak-admin@beyond11.com',
+        displayName: 'AK',
+        role: UserRole.superAdmin,
+        jerseyNumber: 33,
+      );
+
+      when(() => mockAuthRepo.authStateChanges())
+          .thenAnswer((_) => Stream.value(adminUser));
+      when(() => mockPlayerRepo.watchPlayer('player-uuid-7')).thenAnswer(
+        (_) => Stream.value(const PlayerProfile(
+          id: 'player-uuid-7',
+          userId: 'other-user-uid',
+          authorizedEmail: 'vikram@beyond11.com',
+          fullName: 'Vikram',
+          jerseyName: 'VIK',
+          jerseyNumber: 7,
+          primaryRole: 'Bowler',
+          battingStyle: 'Right Handed',
+          bowlingStyle: 'Right-arm Fast',
+          battingPosition: 'No. 8',
+        )),
+      );
+      when(() => mockPlayerRepo.watchPrivateContact('player-uuid-7'))
+          .thenAnswer((_) => Stream.value(const PrivatePlayerContact()));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authRepositoryProvider.overrideWithValue(mockAuthRepo),
+            playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: const PlayerDetailScreen(playerId: 'player-uuid-7'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Private Contact Information'),
+        300,
+      );
+
+      expect(find.text('vikram@beyond11.com'), findsOneWidget);
+      expect(find.text('ak-admin@beyond11.com'), findsNothing);
+
+      // When target player also has no authorizedEmail, admin sees Pending, not admin email.
+      when(() => mockPlayerRepo.watchPlayer('player-uuid-8')).thenAnswer(
+        (_) => Stream.value(const PlayerProfile(
+          id: 'player-uuid-8',
+          userId: 'other-user-uid-8',
+          fullName: 'Rohan',
+          jerseyName: 'ROH',
+          jerseyNumber: 8,
+          primaryRole: 'Batter',
+          battingStyle: 'Right Handed',
+          bowlingStyle: 'Does Not Bowl',
+          battingPosition: 'No. 3',
+        )),
+      );
+      when(() => mockPlayerRepo.watchPrivateContact('player-uuid-8'))
+          .thenAnswer((_) => Stream.value(const PrivatePlayerContact()));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authRepositoryProvider.overrideWithValue(mockAuthRepo),
+            playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: const PlayerDetailScreen(playerId: 'player-uuid-8'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Private Contact Information'),
+        300,
+      );
+
+      expect(find.text('ak-admin@beyond11.com'), findsNothing);
+      expect(find.text('Pending'), findsNWidgets(2));
+    });
+
+    testWidgets(
+        'other players never see private contact section or authorizedEmail',
+        (tester) async {
+      const otherPlayer = AppUser(
+        uid: 'other-uid',
+        email: 'other@beyond11.com',
+        displayName: 'Other',
+        role: UserRole.player,
+        jerseyNumber: 12,
+      );
+
+      when(() => mockAuthRepo.authStateChanges())
+          .thenAnswer((_) => Stream.value(otherPlayer));
+      when(() => mockPlayerRepo.watchPlayer('player-uuid-7')).thenAnswer(
+        (_) => Stream.value(const PlayerProfile(
+          id: 'player-uuid-7',
+          userId: 'auth-uid-7',
+          authorizedEmail: 'vikram@beyond11.com',
+          fullName: 'Vikram',
+          jerseyName: 'VIK',
+          jerseyNumber: 7,
+          primaryRole: 'Bowler',
+          battingStyle: 'Right Handed',
+          bowlingStyle: 'Right-arm Fast',
+          battingPosition: 'No. 8',
+        )),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authRepositoryProvider.overrideWithValue(mockAuthRepo),
+            playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: const PlayerDetailScreen(playerId: 'player-uuid-7'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Private Contact Information'), findsNothing);
+      expect(find.text('vikram@beyond11.com'), findsNothing);
+    });
+  });
 }

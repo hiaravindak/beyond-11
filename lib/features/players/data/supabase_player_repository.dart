@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/notifications/push_notification_service.dart';
 import '../../../core/storage/storage_url_service.dart';
 import '../domain/audit_log_entry.dart';
 import '../domain/player_profile.dart';
@@ -271,7 +272,9 @@ class SupabasePlayerRepository implements PlayerRepository {
     try {
       final reqRow = await client
           .from('profile_edit_requests')
-          .select('player_id, status, changes, previous_values')
+          .select(
+            'player_id, requested_by_user_id, status, changes, previous_values',
+          )
           .eq('id', requestId)
           .maybeSingle();
 
@@ -354,24 +357,24 @@ class SupabasePlayerRepository implements PlayerRepository {
 
       final requesterUid = reqRow['requested_by_user_id'] as String?;
       if (requesterUid != null && requesterUid.isNotEmpty) {
-        try {
-          await client.functions.invoke(
-            'send-push-notification',
-            body: {
-              'recipient_user_ids': [requesterUid],
-              'type': 'profile_review',
-              'title': decision == EditRequestStatus.approved
-                  ? 'Profile Update Approved'
-                  : 'Profile Update Rejected',
-              'body': decision == EditRequestStatus.approved
-                  ? 'Your BEYOND 11 profile changes have been approved.'
-                  : (rejectionReason?.trim().isNotEmpty == true
-                      ? 'Your profile update was rejected: $rejectionReason'
-                      : 'Your profile update request was rejected by Super Admin AK.'),
-              'reference_id': requestId,
-            },
-          );
-        } catch (_) {}
+        await invokePushNotificationSafely(
+          client,
+          contextLabel: 'profile_review($requestId)',
+          body: {
+            'recipient_user_ids': [requesterUid],
+            'type': 'profile_review',
+            'title': decision == EditRequestStatus.approved
+                ? 'Profile Update Approved'
+                : 'Profile Update Rejected',
+            'body': decision == EditRequestStatus.approved
+                ? 'Your BEYOND 11 profile changes have been approved.'
+                : (rejectionReason?.trim().isNotEmpty == true
+                    ? 'Your profile update was rejected: $rejectionReason'
+                    : 'Your profile update request was rejected by Super Admin AK.'),
+            'reference_id': requestId,
+            'idempotency_key': 'profile_review:$requestId:${decision.name}',
+          },
+        );
       }
     } on StoragePromotionException catch (e) {
       throw PlayerFailure(e.message);

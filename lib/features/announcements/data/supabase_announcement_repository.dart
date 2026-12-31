@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/notifications/push_notification_service.dart';
+
 import '../../../core/storage/storage_url_service.dart';
 import '../domain/announcement.dart';
 import 'announcement_repository.dart';
@@ -113,21 +115,17 @@ class SupabaseAnnouncementRepository implements AnnouncementRepository {
         }
       }
 
-      try {
-        await client.functions.invoke(
-          'send-push-notification',
-          body: {
-            'type': 'announcement',
-            'title': title.trim(),
-            'body': description.trim(),
-            'reference_id': announcementId,
-          },
-        );
-      } catch (e) {
-        if (kDebugMode) {
-          debugPrint('Announcement push dispatch skipped: $e');
-        }
-      }
+      await invokePushNotificationSafely(
+        client,
+        contextLabel: 'announcement($announcementId)',
+        body: {
+          'type': 'announcement',
+          'title': title.trim(),
+          'body': description.trim(),
+          'reference_id': announcementId,
+          'idempotency_key': 'announcement:$announcementId',
+        },
+      );
     }
   }
 

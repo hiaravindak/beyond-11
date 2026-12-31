@@ -200,6 +200,7 @@ export function parseWebhookToPushPayload(
       body: record.body.trim(),
       type: 'admin_alert',
       reference_id: referenceId,
+      idempotency_key: notificationId ? `webhook:${notificationId}` : undefined,
     },
   };
 }

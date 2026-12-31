@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:beyond_11/core/mock/mock_club_store.dart';
 import 'package:beyond_11/core/mock/mock_repositories.dart';
 import 'package:beyond_11/core/notifications/push_notification_service.dart';
+import 'package:beyond_11/core/storage/storage_url_service.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:beyond_11/core/theme/app_theme.dart';
 import 'package:beyond_11/features/auth/data/auth_repository.dart';
+import 'package:beyond_11/features/players/data/supabase_player_repository.dart';
 import 'package:beyond_11/features/players/domain/profile_edit_request.dart';
 import 'package:beyond_11/features/auth/domain/app_user.dart';
 import 'package:beyond_11/features/auth/domain/user_role.dart';
@@ -13,26 +15,104 @@ import 'package:beyond_11/features/auth/presentation/providers/auth_providers.da
 import 'package:beyond_11/features/auth/presentation/screens/login_screen.dart';
 import 'package:beyond_11/features/players/domain/player_profile.dart';
 import 'package:beyond_11/features/matches/data/match_repository.dart';
+import 'package:beyond_11/features/matches/data/supabase_match_repository.dart';
 import 'package:beyond_11/features/matches/domain/cricket_match.dart';
 import 'package:beyond_11/features/matches/presentation/providers/match_providers.dart';
 import 'package:beyond_11/features/notifications/data/notification_repository.dart';
 import 'package:beyond_11/features/notifications/domain/app_notification.dart';
 import 'package:beyond_11/features/notifications/presentation/providers/notification_providers.dart';
 import 'package:beyond_11/features/notifications/presentation/screens/notifications_screen.dart';
+import 'package:beyond_11/features/players/data/player_repository.dart';
+import 'package:beyond_11/features/players/presentation/providers/player_providers.dart';
 import 'package:beyond_11/features/scoring/domain/delivery_event.dart';
 import 'package:beyond_11/features/scoring/domain/scoring_engine.dart';
 import 'package:beyond_11/features/scoring/presentation/screens/live_scoring_screen.dart';
+import 'package:beyond_11/main.dart'
+    show Beyond11App, isRouterReadyForNotificationTap;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 class _MockMatchRepo extends Mock implements MatchRepository {}
 
 class _MockAuthRepo extends Mock implements AuthRepository {}
 
 class _MockPushRepo extends Mock implements PushNotificationRepository {}
+
+class _MockSupabaseClient extends Mock implements SupabaseClient {}
+
+class _MockFunctionsClient extends Mock implements FunctionsClient {}
+
+class _MockStorageUrlService extends Mock implements StorageUrlService {}
+
+class _MockPlayerRepo extends Mock implements PlayerRepository {}
+
+class _FakeTransformBuilder<T> extends Fake
+    implements PostgrestTransformBuilder<T> {
+  _FakeTransformBuilder(this._value);
+  final T _value;
+
+  @override
+  Future<R> then<R>(
+    FutureOr<R> Function(T value) onValue, {
+    Function? onError,
+  }) {
+    return Future<T>.value(_value).then(onValue, onError: onError);
+  }
+}
+
+class _FakeFilterBuilder extends Fake
+    implements PostgrestFilterBuilder<List<Map<String, dynamic>>> {
+  _FakeFilterBuilder({this.singleRow});
+  final Map<String, dynamic>? singleRow;
+
+  @override
+  PostgrestFilterBuilder<List<Map<String, dynamic>>> eq(
+    String column,
+    Object value,
+  ) =>
+      this;
+
+  @override
+  PostgrestTransformBuilder<Map<String, dynamic>?> maybeSingle() =>
+      _FakeTransformBuilder<Map<String, dynamic>?>(singleRow);
+
+  @override
+  Future<R> then<R>(
+    FutureOr<R> Function(List<Map<String, dynamic>> value) onValue, {
+    Function? onError,
+  }) {
+    return Future<List<Map<String, dynamic>>>.value(const [])
+        .then(onValue, onError: onError);
+  }
+}
+
+class _FakeQueryBuilder extends Fake implements SupabaseQueryBuilder {
+  _FakeQueryBuilder({this.singleRow, this.onSelect});
+  final Map<String, dynamic>? singleRow;
+  final void Function(String columns)? onSelect;
+
+  @override
+  PostgrestFilterBuilder<List<Map<String, dynamic>>> select([
+    String columns = '*',
+  ]) {
+    onSelect?.call(columns);
+    return _FakeFilterBuilder(singleRow: singleRow);
+  }
+}
+
+class _FakeRpcBuilder extends Fake implements PostgrestFilterBuilder<dynamic> {
+  @override
+  Future<R> then<R>(
+    FutureOr<R> Function(dynamic value) onValue, {
+    Function? onError,
+  }) {
+    return Future<dynamic>.value(null).then(onValue, onError: onError);
+  }
+}
 
 class _FakeFcmAdapter implements FcmMessagingAdapter {
   AuthorizationStatus permissionStatus = AuthorizationStatus.authorized;
@@ -896,6 +976,388 @@ void main() {
       await tester.pumpAndSettle();
 
       verify(() => mockRepo.markAllAsRead('u_ak_33')).called(1);
+    });
+
+    test('multiple devices belonging to one Super Admin remain active until unlinked', () async {
+      final repo = MockPushNotificationRepository();
+      await repo.registerDeviceToken(userId: 'u_ak_33', token: 'ak_device_1');
+      await repo.registerDeviceToken(userId: 'u_ak_33', token: 'ak_device_2');
+
+      expect(repo.activeTokensFor('u_ak_33'), {'ak_device_1', 'ak_device_2'});
+
+      await repo.unlinkDeviceTokens(userId: 'u_ak_33');
+      expect(repo.activeTokensFor('u_ak_33'), isEmpty);
+    });
+
+    test('missing or empty FCM token skips registration safely and recovers on refresh or re-init', () async {
+      final repo = MockPushNotificationRepository();
+      final adapter = _FakeFcmAdapter()..currentToken = null;
+      final service = FcmClientService(
+        repository: repo,
+        messaging: adapter,
+        platform: 'android',
+      );
+
+      await service.initializeForUser('u_ak_33');
+      expect(repo.activeTokensFor('u_ak_33'), isEmpty);
+
+      // Re-initializing for same user retries because no token was registered yet.
+      adapter.currentToken = 'ak_recovered_token';
+      await service.initializeForUser('u_ak_33');
+      expect(repo.activeTokensFor('u_ak_33'), {'ak_recovered_token'});
+
+      await service.dispose();
+      await adapter.close();
+    });
+
+    test('retries transient token registration failure on subsequent refresh event', () async {
+      final mockPushRepo = _MockPushRepo();
+      var attempts = 0;
+      when(
+        () => mockPushRepo.registerDeviceToken(
+          userId: 'u_ak_33',
+          token: any(named: 'token'),
+          platform: 'android',
+          provider: 'fcm',
+        ),
+      ).thenAnswer((_) async {
+        attempts++;
+        if (attempts == 1) {
+          throw Exception('Transient network error');
+        }
+      });
+
+      final adapter = _FakeFcmAdapter()..currentToken = 'tok_1';
+      final service = FcmClientService(
+        repository: mockPushRepo,
+        messaging: adapter,
+        platform: 'android',
+      );
+
+      // First attempt fails transiently; initializeForUser does not throw.
+      await service.initializeForUser('u_ak_33');
+      expect(attempts, 1);
+
+      // Subsequent token refresh succeeds.
+      adapter.tokenRefreshCtrl.add('tok_2');
+      await Future<void>.delayed(Duration.zero);
+      expect(attempts, 2);
+
+      await service.dispose();
+      await adapter.close();
+    });
+
+    test('routes foreground, background, and terminated notification taps and checks router readiness', () async {
+      final repo = MockPushNotificationRepository();
+      final adapter = _FakeFcmAdapter()
+        ..initialMessage = const RemoteMessage(
+          messageId: 'term_1',
+          data: {'type': 'admin_alert', 'reference_id': 'req_99'},
+        );
+      final service = FcmClientService(
+        repository: repo,
+        messaging: adapter,
+        platform: 'android',
+      );
+
+      final fg = <RemoteMessage>[];
+      final taps = <NotificationTapDestination>[];
+
+      await service.initializeForUser(
+        'u_ak_33',
+        onForegroundMessage: fg.add,
+        onNotificationTap: taps.add,
+      );
+
+      // Background tap (onMessageOpenedApp)
+      adapter.onOpenedAppCtrl.add(const RemoteMessage(
+        messageId: 'bg_1',
+        data: {'type': 'match_result', 'reference_id': 'm_55'},
+      ));
+      // Duplicate background tap with same messageId is ignored
+      adapter.onOpenedAppCtrl.add(const RemoteMessage(
+        messageId: 'bg_1',
+        data: {'type': 'match_result', 'reference_id': 'm_55'},
+      ));
+      // Foreground message
+      adapter.onMessageCtrl.add(const RemoteMessage(
+        messageId: 'fg_1',
+        data: {'type': 'match_scheduled', 'reference_id': 'm_56'},
+      ));
+      await Future<void>.delayed(Duration.zero);
+
+      expect(taps.length, 2);
+      expect(taps[0].destination, NotificationDestination.adminProfileRequests);
+      expect(taps[1].destination, NotificationDestination.matchScorecard);
+      expect(fg.length, 1);
+
+      // Router readiness guard prevents pushing over splash/login/verify routes
+      expect(isRouterReadyForNotificationTap('/'), isFalse);
+      expect(isRouterReadyForNotificationTap('/login'), isFalse);
+      expect(isRouterReadyForNotificationTap('/verify-account'), isFalse);
+      expect(isRouterReadyForNotificationTap('/setup-required'), isFalse);
+      expect(isRouterReadyForNotificationTap('/admin'), isTrue);
+      expect(isRouterReadyForNotificationTap('/home'), isTrue);
+
+      await service.dispose();
+      await adapter.close();
+    });
+
+    test('reviewProfileEditRequest selects requested_by_user_id and targets requester for push', () async {
+      final client = _MockSupabaseClient();
+      final functions = _MockFunctionsClient();
+      final storage = _MockStorageUrlService();
+      String? selectedColumns;
+
+      when(() => client.from('profile_edit_requests')).thenAnswer(
+        (_) => _FakeQueryBuilder(
+          singleRow: const {
+            'player_id': 'p_kanth_07',
+            'requested_by_user_id': 'u_kanth_07',
+            'status': 'pending',
+            'changes': {'inspiration': 'MSD'},
+            'previous_values': {'inspiration': 'Sachin'},
+          },
+          onSelect: (cols) => selectedColumns = cols,
+        ),
+      );
+      when(
+        () => client.rpc(
+          'review_profile_edit_request',
+          params: any(named: 'params'),
+        ),
+      ).thenAnswer((_) => _FakeRpcBuilder());
+      when(() => client.functions).thenReturn(functions);
+      when(
+        () => functions.invoke(
+          'send-push-notification',
+          body: any(named: 'body'),
+        ),
+      ).thenAnswer((_) async => FunctionResponse(status: 200, data: {}));
+
+      final repo = SupabasePlayerRepository(client: client, storage: storage);
+      await repo.reviewProfileEditRequest(
+        requestId: 'req_123',
+        decision: EditRequestStatus.approved,
+      );
+
+      expect(selectedColumns, contains('requested_by_user_id'));
+      final captured = verify(
+        () => functions.invoke(
+          'send-push-notification',
+          body: captureAny(named: 'body'),
+        ),
+      ).captured.single as Map<String, dynamic>;
+
+      expect(captured['recipient_user_ids'], ['u_kanth_07']);
+      expect(captured['type'], 'profile_review');
+      expect(captured['reference_id'], 'req_123');
+      expect(captured['idempotency_key'], 'profile_review:req_123:approved');
+    });
+
+    test('notification failure does not break reviewProfileEditRequest', () async {
+      final client = _MockSupabaseClient();
+      final functions = _MockFunctionsClient();
+      final storage = _MockStorageUrlService();
+
+      when(() => client.from('profile_edit_requests')).thenAnswer(
+        (_) => _FakeQueryBuilder(
+          singleRow: const {
+            'player_id': 'p_kanth_07',
+            'requested_by_user_id': 'u_kanth_07',
+            'status': 'pending',
+            'changes': {'inspiration': 'MSD'},
+            'previous_values': {'inspiration': 'Sachin'},
+          },
+        ),
+      );
+      when(
+        () => client.rpc(
+          'review_profile_edit_request',
+          params: any(named: 'params'),
+        ),
+      ).thenAnswer((_) => _FakeRpcBuilder());
+      when(() => client.functions).thenReturn(functions);
+      when(
+        () => functions.invoke(
+          'send-push-notification',
+          body: any(named: 'body'),
+        ),
+      ).thenThrow(const FunctionException(status: 403, details: 'Forbidden'));
+
+      final repo = SupabasePlayerRepository(client: client, storage: storage);
+      // Must complete normally without throwing even when push fails.
+      await repo.reviewProfileEditRequest(
+        requestId: 'req_403',
+        decision: EditRequestStatus.rejected,
+        rejectionReason: 'Invalid photo',
+      );
+
+      verify(
+        () => functions.invoke(
+          'send-push-notification',
+          body: any(named: 'body'),
+        ),
+      ).called(1); // 4xx must not retry.
+    });
+
+    test('invokePushNotificationSafely retries once on transient 5xx when idempotency_key is set', () async {
+      final client = _MockSupabaseClient();
+      final functions = _MockFunctionsClient();
+      var attempts = 0;
+
+      when(() => client.functions).thenReturn(functions);
+      when(
+        () => functions.invoke(
+          'send-push-notification',
+          body: any(named: 'body'),
+        ),
+      ).thenAnswer((_) async {
+        attempts++;
+        if (attempts == 1) {
+          throw const FunctionException(status: 502, details: 'Bad Gateway');
+        }
+        return FunctionResponse(status: 200, data: {'sent': 1});
+      });
+
+      final ok = await invokePushNotificationSafely(
+        client,
+        contextLabel: 'test_retry',
+        retryDelay: Duration.zero,
+        body: const {
+          'type': 'match_scheduled',
+          'title': 'Test',
+          'body': 'Body',
+          'idempotency_key': 'match_scheduled:m1',
+        },
+      );
+
+      expect(ok, isTrue);
+      expect(attempts, 2);
+
+      // Without idempotency_key, transient failure is not retried.
+      attempts = 0;
+      final okNoKey = await invokePushNotificationSafely(
+        client,
+        contextLabel: 'test_no_key',
+        retryDelay: Duration.zero,
+        body: const {
+          'type': 'match_scheduled',
+          'title': 'Test',
+          'body': 'Body',
+        },
+      );
+      expect(okNoKey, isFalse);
+      expect(attempts, 1);
+    });
+
+    test('buildMatchNotificationIdempotencyKey produces stable keys across equivalent updates', () {
+      final dt1 = DateTime.utc(2027, 1, 15, 9, 30);
+      final dt2 = DateTime.utc(2027, 1, 15, 9, 30);
+      final dtDifferent = DateTime.utc(2027, 1, 16, 9, 30);
+
+      final k1 = buildMatchNotificationIdempotencyKey(
+        kind: 'match_updated',
+        matchId: 'm_101',
+        matchDateUtc: dt1,
+        venue: '  Chinnaswamy Ground  ',
+      );
+      final k2 = buildMatchNotificationIdempotencyKey(
+        kind: 'match_updated',
+        matchId: 'm_101',
+        matchDateUtc: dt2,
+        venue: 'chinnaswamy ground',
+      );
+      final kDiffVenue = buildMatchNotificationIdempotencyKey(
+        kind: 'match_updated',
+        matchId: 'm_101',
+        matchDateUtc: dt1,
+        venue: 'Turf Arena',
+      );
+      final kDiffDate = buildMatchNotificationIdempotencyKey(
+        kind: 'match_updated',
+        matchId: 'm_101',
+        matchDateUtc: dtDifferent,
+        venue: 'Chinnaswamy Ground',
+      );
+
+      expect(k1, k2);
+      expect(k1, isNot(kDiffVenue));
+      expect(k1, isNot(kDiffDate));
+      expect(k1, 'match_updated:m_101:${dt1.millisecondsSinceEpoch}:chinnaswamy%20ground');
+    });
+
+    testWidgets('cold-start notification tap routes once after router settles from splash', (tester) async {
+      final mockAuthRepo = _MockAuthRepo();
+      final mockMatchRepo = _MockMatchRepo();
+      final mockPlayerRepo = _MockPlayerRepo();
+      final mockNotifRepo = _MockNotificationRepository();
+      final mockPushRepo = _MockPushRepo();
+      final authCtrl = StreamController<AppUser?>.broadcast();
+      addTearDown(authCtrl.close);
+
+      const adminUser = AppUser(
+        uid: 'u_ak_33',
+        email: 'ak@beyond11.com',
+        displayName: 'AK',
+        role: UserRole.superAdmin,
+        jerseyNumber: 33,
+        isAccountStatusVerified: true,
+      );
+
+      when(() => mockAuthRepo.authStateChanges()).thenAnswer((_) => authCtrl.stream);
+      when(() => mockMatchRepo.watchMatches()).thenAnswer((_) => Stream.value(const []));
+      when(() => mockPlayerRepo.watchPlayers()).thenAnswer((_) => Stream.value(const []));
+      when(() => mockPlayerRepo.watchAllEditRequests())
+          .thenAnswer((_) => Stream.value(const <ProfileEditRequest>[]));
+      when(() => mockPlayerRepo.watchAuditLogs()).thenAnswer((_) => Stream.value(const []));
+      when(() => mockNotifRepo.watchUserNotifications('u_ak_33'))
+          .thenAnswer((_) => Stream.value(const []));
+      when(
+        () => mockPushRepo.registerDeviceToken(
+          userId: any(named: 'userId'),
+          token: any(named: 'token'),
+          platform: any(named: 'platform'),
+          provider: any(named: 'provider'),
+        ),
+      ).thenAnswer((_) async {});
+
+      final adapter = _FakeFcmAdapter()
+        ..initialMessage = const RemoteMessage(
+          messageId: 'cold_start_1',
+          data: {'type': 'admin_alert', 'reference_id': 'req_99'},
+        );
+      final fcmService = FcmClientService(
+        repository: mockPushRepo,
+        messaging: adapter,
+        platform: 'android',
+      );
+      addTearDown(adapter.close);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            supabaseReadyProvider.overrideWithValue(true),
+            isMockModeProvider.overrideWithValue(false),
+            authRepositoryProvider.overrideWithValue(mockAuthRepo),
+            matchRepositoryProvider.overrideWithValue(mockMatchRepo),
+            playerRepositoryProvider.overrideWithValue(mockPlayerRepo),
+            notificationRepositoryProvider.overrideWithValue(mockNotifRepo),
+            fcmClientServiceProvider.overrideWithValue(fcmService),
+          ],
+          child: const Beyond11App(),
+        ),
+      );
+
+      // Still on splash while auth restores.
+      await tester.pump();
+
+      // Auth resolves; GoRouter redirects / -> /admin and flushes pending tap.
+      authCtrl.add(adminUser);
+      await tester.pumpAndSettle();
+
+      // ProfileApprovalRequestsScreen should be pushed once.
+      expect(find.text('PROFILE APPROVAL REQUESTS'), findsOneWidget);
     });
   });
 }

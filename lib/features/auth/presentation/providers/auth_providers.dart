@@ -30,7 +30,9 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
   if (!isReady) {
     return MockAuthRepository(ref.watch(mockClubStoreProvider));
   }
-  return SupabaseAuthRepository(client: Supabase.instance.client);
+  final repo = SupabaseAuthRepository(client: Supabase.instance.client);
+  ref.onDispose(repo.dispose);
+  return repo;
 });
 
 /// Streams the current authenticated [AppUser] (or null if signed out).
@@ -38,23 +40,88 @@ final authStateProvider = StreamProvider<AppUser?>((ref) {
   return ref.watch(authRepositoryProvider).authStateChanges();
 });
 
+/// Dedicated persistent authentication error state.
+///
+/// Preserves error messages across `signOut()` / `signedOut` events until
+/// explicitly dismissed, a new sign-in attempt starts, or a valid user session
+/// is established.
+class AuthErrorNotifier extends Notifier<String?> {
+  @override
+  String? build() {
+    final repo = ref.watch(authRepositoryProvider);
+    if (repo is SupabaseAuthRepository) {
+      final sub = repo.authErrorStream.listen((message) {
+        state = message;
+      });
+      ref.onDispose(sub.cancel);
+    }
+    ref.listen<AsyncValue<AppUser?>>(authStateProvider, (_, next) {
+      final user = next.value;
+      final isMock = ref.read(isMockModeProvider);
+      if (user != null && (isMock || user.isAccountStatusVerified)) {
+        state = null;
+      }
+    });
+    return null;
+  }
+
+  void setError(String message) {
+    final trimmed = message.trim();
+    if (trimmed.isNotEmpty) {
+      state = trimmed;
+    }
+  }
+
+  void clear() {
+    state = null;
+  }
+}
+
+final authErrorProvider =
+    NotifierProvider<AuthErrorNotifier, String?>(AuthErrorNotifier.new);
+
 /// Handles sign-in, password updates, and sign-out UI state.
 class AuthController extends AsyncNotifier<void> {
+  bool _googleSignInInFlight = false;
+  bool _verificationInFlight = false;
+
   @override
   Future<void> build() async {}
 
+  void clearError() {
+    if (state.hasError) {
+      state = const AsyncData<void>(null);
+    }
+  }
+
   Future<bool> signInWithGoogle() async {
+    if (_googleSignInInFlight) {
+      return false;
+    }
+    _googleSignInInFlight = true;
+    ref.read(authErrorProvider.notifier).clear();
     state = const AsyncLoading();
-    state = await AsyncValue.guard(() async {
-      await ref.read(authRepositoryProvider).signInWithGoogle();
-    });
-    return !state.hasError;
+    try {
+      state = await AsyncValue.guard(() async {
+        await ref.read(authRepositoryProvider).signInWithGoogle();
+      });
+      if (state.hasError) {
+        ref
+            .read(authErrorProvider.notifier)
+            .setError(state.error.toString());
+        return false;
+      }
+      return true;
+    } finally {
+      _googleSignInInFlight = false;
+    }
   }
 
   Future<bool> signInWithPlayer({
     required String playerId,
     required String password,
   }) async {
+    ref.read(authErrorProvider.notifier).clear();
     state = const AsyncLoading();
     state = await AsyncValue.guard(() async {
       final repo = ref.read(authRepositoryProvider);
@@ -66,7 +133,41 @@ class AuthController extends AsyncNotifier<void> {
         );
       }
     });
+    if (state.hasError) {
+      ref.read(authErrorProvider.notifier).setError(state.error.toString());
+    }
     return !state.hasError;
+  }
+
+  Future<bool> retryVerification() async {
+    if (_verificationInFlight) return false;
+    _verificationInFlight = true;
+    ref.read(authErrorProvider.notifier).clear();
+    state = const AsyncLoading();
+    try {
+      state = await AsyncValue.guard(() async {
+        final repo = ref.read(authRepositoryProvider);
+        final AppUser? user;
+        if (repo is SupabaseAuthRepository) {
+          user = await repo.reverifyAccountStatus();
+        } else {
+          ref.invalidate(authStateProvider);
+          user = await ref.read(authStateProvider.future);
+        }
+        if (user != null && !user.isAccountStatusVerified) {
+          throw const AuthFailure(
+            'Still unable to verify your account with the server. Please check your internet connection and try again.',
+          );
+        }
+      });
+      if (state.hasError) {
+        ref.read(authErrorProvider.notifier).setError(state.error.toString());
+        return false;
+      }
+      return true;
+    } finally {
+      _verificationInFlight = false;
+    }
   }
 
   Future<bool> changePassword({
@@ -93,6 +194,7 @@ class AuthController extends AsyncNotifier<void> {
   }
 
   Future<void> signOut() async {
+    ref.read(authErrorProvider.notifier).clear();
     state = const AsyncLoading();
     state = await AsyncValue.guard(() async {
       final uid = ref.read(authStateProvider).value?.uid;

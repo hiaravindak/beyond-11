@@ -27,6 +27,26 @@ class PlayerDetailScreen extends ConsumerWidget {
   final String playerId;
   final bool embedded;
 
+  static String _resolvePrivateEmail({
+    required PrivatePlayerContact contact,
+    required PlayerProfile player,
+    required bool isOwner,
+    required String? currentUserEmail,
+  }) {
+    final contactEmail = contact.email?.trim() ?? '';
+    if (contactEmail.isNotEmpty) return contactEmail;
+
+    final authorizedEmail = player.authorizedEmail?.trim() ?? '';
+    if (authorizedEmail.isNotEmpty) return authorizedEmail;
+
+    if (isOwner) {
+      final ownerEmail = currentUserEmail?.trim() ?? '';
+      if (ownerEmail.isNotEmpty) return ownerEmail;
+    }
+
+    return 'Pending';
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final currentUser = ref.watch(authStateProvider).value;
@@ -293,7 +313,15 @@ class PlayerDetailScreen extends ConsumerWidget {
                 _SectionCard(
                   title: 'Private Contact Information',
                   children: [
-                    _InfoRow('Email', contactAsync.value!.email ?? 'Pending'),
+                    _InfoRow(
+                      'Email',
+                      _resolvePrivateEmail(
+                        contact: contactAsync.value!,
+                        player: player,
+                        isOwner: isOwner,
+                        currentUserEmail: currentUser?.email,
+                      ),
+                    ),
                     _InfoRow('Phone', contactAsync.value!.phone ?? 'Pending'),
                     _InfoRow(
                       'Emergency Contact',

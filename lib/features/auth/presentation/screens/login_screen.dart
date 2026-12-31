@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -54,7 +56,8 @@ class LoginScreen extends ConsumerStatefulWidget {
   ConsumerState<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends ConsumerState<LoginScreen> {
+class _LoginScreenState extends ConsumerState<LoginScreen>
+    with WidgetsBindingObserver {
   final _searchCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
   final _formKey = GlobalKey<FormState>();
@@ -62,12 +65,53 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   String _searchQuery = '';
   PlayerProfile? _selectedPlayer;
   bool _obscurePassword = true;
+  bool _awaitingOAuthCallback = false;
+  Timer? _oauthCancelTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _oauthCancelTimer?.cancel();
     _searchCtrl.dispose();
     _passwordCtrl.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _awaitingOAuthCallback) {
+      _oauthCancelTimer?.cancel();
+      _oauthCancelTimer = Timer(const Duration(seconds: 2), () {
+        if (!mounted || !_awaitingOAuthCallback) return;
+        setState(() => _awaitingOAuthCallback = false);
+        final currentUser = ref.read(authStateProvider).value;
+        final existingError = ref.read(authErrorProvider);
+        if (currentUser == null && existingError == null) {
+          ref.read(authErrorProvider.notifier).setError(
+                'Google Sign-In was cancelled or did not complete. Please try again.',
+              );
+        }
+      });
+    }
+  }
+
+  Future<void> _handleGoogleSignIn() async {
+    if (_awaitingOAuthCallback || ref.read(authControllerProvider).isLoading) {
+      return;
+    }
+    _oauthCancelTimer?.cancel();
+    final launched =
+        await ref.read(authControllerProvider.notifier).signInWithGoogle();
+    if (!mounted) return;
+    if (launched) {
+      setState(() => _awaitingOAuthCallback = true);
+    }
   }
 
   Future<void> _submitPlayerLogin() async {
@@ -83,13 +127,28 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String?>(authErrorProvider, (_, next) {
+      if (next != null && _awaitingOAuthCallback) {
+        _oauthCancelTimer?.cancel();
+        setState(() => _awaitingOAuthCallback = false);
+      }
+    });
+    ref.listen(authStateProvider, (_, next) {
+      if (next.value != null && _awaitingOAuthCallback) {
+        _oauthCancelTimer?.cancel();
+        setState(() => _awaitingOAuthCallback = false);
+      }
+    });
+
     final authController = ref.watch(authControllerProvider);
     final authStream = ref.watch(authStateProvider);
+    final persistentError = ref.watch(authErrorProvider);
     final isMockMode = ref.watch(isMockModeProvider);
     final isLoading = authController.isLoading;
-    final errorText = authController.hasError
-        ? authController.error.toString()
-        : (authStream.hasError ? authStream.error.toString() : null);
+    final errorText = persistentError ??
+        (authController.hasError
+            ? authController.error.toString()
+            : (authStream.hasError ? authStream.error.toString() : null));
     final theme = Theme.of(context);
 
     return DoubleBackExitScope(
@@ -155,6 +214,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       message: errorText,
                       icon: Icons.error_outline_rounded,
                       color: AppColors.error,
+                      actionLabel: 'Dismiss',
+                      onAction: () {
+                        ref.read(authErrorProvider.notifier).clear();
+                        ref.read(authControllerProvider.notifier).clearError();
+                      },
                     ),
                     const SizedBox(height: AppSpacing.md),
                   ],
@@ -162,9 +226,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   if (!isMockMode)
                     _GoogleSignInCard(
                       isLoading: isLoading,
-                      onSignIn: () => ref
-                          .read(authControllerProvider.notifier)
-                          .signInWithGoogle(),
+                      onSignIn: _handleGoogleSignIn,
                     )
                   else if (_selectedPlayer == null)
                     _PlayerIdentitySelector(

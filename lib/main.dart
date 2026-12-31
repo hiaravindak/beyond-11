@@ -55,14 +55,119 @@ Future<void> main() async {
   runApp(const ProviderScope(child: Beyond11App()));
 }
 
-class Beyond11App extends ConsumerWidget {
+/// Pure guard for notification deep-link navigation.
+@visibleForTesting
+bool canHandleNotificationTap({
+  required AppUser? user,
+  required bool isMockMode,
+  required NotificationDestination destination,
+}) {
+  if (user == null) return false;
+  if (!isMockMode && !user.isAccountStatusVerified) return false;
+  if (destination == NotificationDestination.adminProfileRequests &&
+      !user.role.isSuperAdmin) {
+    return false;
+  }
+  return true;
+}
+
+/// Returns true once the router has settled onto an authenticated shell route
+/// so terminated-state notification pushes do not race with splash redirects.
+@visibleForTesting
+bool isRouterReadyForNotificationTap(String currentPath) {
+  return currentPath != '/' &&
+      currentPath != '/login' &&
+      currentPath != '/verify-account' &&
+      currentPath != '/setup-required';
+}
+
+class Beyond11App extends ConsumerStatefulWidget {
   const Beyond11App({super.key});
 
-  void _navigateFromNotificationTap(
-    WidgetRef ref,
+  @override
+  ConsumerState<Beyond11App> createState() => _Beyond11AppState();
+}
+
+class _Beyond11AppState extends ConsumerState<Beyond11App> {
+  NotificationTapDestination? _pendingNotificationTap;
+  bool _isDispatchingTap = false;
+  GoRouter? _observedRouter;
+
+  void _attachRouterListener(GoRouter router) {
+    if (identical(_observedRouter, router)) return;
+    _observedRouter?.routeInformationProvider.removeListener(_onRouterChanged);
+    _observedRouter?.routerDelegate.removeListener(_onRouterChanged);
+    _observedRouter = router;
+    router.routeInformationProvider.addListener(_onRouterChanged);
+    router.routerDelegate.addListener(_onRouterChanged);
+  }
+
+  void _onRouterChanged() {
+    final router = _observedRouter;
+    if (!mounted || router == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _flushPendingTapIfReady(router);
+    });
+  }
+
+  @override
+  void dispose() {
+    _observedRouter?.routeInformationProvider.removeListener(_onRouterChanged);
+    _observedRouter?.routerDelegate.removeListener(_onRouterChanged);
+    _observedRouter = null;
+    super.dispose();
+  }
+
+  void _scheduleOrNavigateFromTap(
     GoRouter router,
     NotificationTapDestination tap,
   ) {
+    final currentUser = ref.read(authStateProvider).value;
+    final isMockMode = ref.read(isMockModeProvider);
+    final currentPath = router.routeInformationProvider.value.uri.path;
+    if (!canHandleNotificationTap(
+          user: currentUser,
+          isMockMode: isMockMode,
+          destination: tap.destination,
+        ) ||
+        !isRouterReadyForNotificationTap(currentPath)) {
+      _pendingNotificationTap = tap;
+      return;
+    }
+    if (_isDispatchingTap) return;
+    _isDispatchingTap = true;
+    _pendingNotificationTap = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      try {
+        if (!mounted) return;
+        _navigateFromNotificationTap(router, tap);
+      } finally {
+        _isDispatchingTap = false;
+      }
+    });
+  }
+
+  void _flushPendingTapIfReady(GoRouter router) {
+    final pending = _pendingNotificationTap;
+    if (pending == null) return;
+    _scheduleOrNavigateFromTap(router, pending);
+  }
+
+  void _navigateFromNotificationTap(
+    GoRouter router,
+    NotificationTapDestination tap,
+  ) {
+    final currentUser = ref.read(authStateProvider).value;
+    final isMockMode = ref.read(isMockModeProvider);
+    if (!canHandleNotificationTap(
+      user: currentUser,
+      isMockMode: isMockMode,
+      destination: tap.destination,
+    )) {
+      return;
+    }
+
     final nav = router.routerDelegate.navigatorKey.currentState;
     if (nav == null) return;
 
@@ -128,12 +233,12 @@ class Beyond11App extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final router = ref.watch(appRouterProvider);
+    _attachRouterListener(router);
 
     void initFcmFor(String uid) {
       final fcm = ref.read(fcmClientServiceProvider);
-      if (fcm.activeUserId == uid) return;
       unawaited(
         fcm.initializeForUser(
           uid,
@@ -153,7 +258,7 @@ class Beyond11App extends ConsumerWidget {
                         type: message.data['type'] as String?,
                         referenceId: message.data['reference_id'] as String?,
                       );
-                      _navigateFromNotificationTap(ref, router, resolved);
+                      _scheduleOrNavigateFromTap(router, resolved);
                     },
                   ),
                 ),
@@ -161,22 +266,23 @@ class Beyond11App extends ConsumerWidget {
             }
           },
           onNotificationTap: (tap) {
-            _navigateFromNotificationTap(ref, router, tap);
+            _scheduleOrNavigateFromTap(router, tap);
           },
         ),
       );
     }
 
-    final initialUid = ref.read(authStateProvider).value?.uid;
-    if (initialUid != null && ref.read(supabaseReadyProvider)) {
-      initFcmFor(initialUid);
+    final initialUser = ref.read(authStateProvider).value;
+    if (initialUser != null && ref.read(supabaseReadyProvider)) {
+      initFcmFor(initialUser.uid);
     }
 
     ref.listen<AsyncValue<AppUser?>>(authStateProvider, (prev, next) {
       if (!ref.read(supabaseReadyProvider)) return;
       final fcm = ref.read(fcmClientServiceProvider);
       final prevUid = prev?.value?.uid;
-      final nextUid = next.value?.uid;
+      final nextUser = next.value;
+      final nextUid = nextUser?.uid;
 
       if (prevUid != null && prevUid != nextUid && nextUid != null) {
         // Account switch without explicit signOut(): unlink previous user.
@@ -184,12 +290,19 @@ class Beyond11App extends ConsumerWidget {
       } else if (prevUid != null && nextUid == null) {
         // AuthController.signOut() unlinks while JWT is still valid; this
         // ensures local listeners are disposed if session expired externally.
+        _pendingNotificationTap = null;
         unawaited(fcm.dispose());
       }
 
-      if (nextUid != null && prevUid != nextUid) {
+      if (nextUid != null &&
+          (prevUid != nextUid || (nextUser?.isAccountStatusVerified ?? false))) {
         initFcmFor(nextUid);
       }
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _flushPendingTapIfReady(router);
+      });
     });
 
     return MaterialApp.router(

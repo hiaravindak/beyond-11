@@ -10,6 +10,7 @@ class AppUser {
     this.phoneNumber,
     this.jerseyNumber,
     this.isActive = true,
+    this.isAccountStatusVerified = true,
     this.photoUrl,
     this.mustChangePassword = false,
   });
@@ -21,6 +22,7 @@ class AppUser {
   final String? phoneNumber;
   final int? jerseyNumber;
   final bool isActive;
+  final bool isAccountStatusVerified;
   final String? photoUrl;
   final bool mustChangePassword;
 
@@ -32,6 +34,7 @@ class AppUser {
     String? phoneNumber,
     int? jerseyNumber,
     bool? isActive,
+    bool? isAccountStatusVerified,
     String? photoUrl,
     bool? mustChangePassword,
   }) {
@@ -43,6 +46,8 @@ class AppUser {
       phoneNumber: phoneNumber ?? this.phoneNumber,
       jerseyNumber: jerseyNumber ?? this.jerseyNumber,
       isActive: isActive ?? this.isActive,
+      isAccountStatusVerified:
+          isAccountStatusVerified ?? this.isAccountStatusVerified,
       photoUrl: photoUrl ?? this.photoUrl,
       mustChangePassword: mustChangePassword ?? this.mustChangePassword,
     );
