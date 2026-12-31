@@ -32,6 +32,7 @@ export interface PushPayload {
   body: string;
   type: SupportedNotificationType;
   reference_id?: string;
+  idempotency_key?: string;
 }
 
 interface ServiceAccount {
@@ -264,6 +265,21 @@ export function validatePayload(
     referenceId = obj.reference_id.trim();
   }
 
+  let idempotencyKey: string | undefined;
+  if (obj.idempotency_key !== undefined) {
+    if (
+      typeof obj.idempotency_key !== 'string' ||
+      obj.idempotency_key.trim().length === 0 ||
+      obj.idempotency_key.trim().length > 200
+    ) {
+      return {
+        ok: false,
+        error: 'idempotency_key must be a non-empty string (<= 200 chars)',
+      };
+    }
+    idempotencyKey = obj.idempotency_key.trim();
+  }
+
   return {
     ok: true,
     value: {
@@ -272,6 +288,7 @@ export function validatePayload(
       body: obj.body.trim(),
       type: obj.type as SupportedNotificationType,
       reference_id: referenceId,
+      idempotency_key: idempotencyKey,
     },
   };
 }
@@ -556,11 +573,48 @@ if (import.meta.main) {
       }
 
       const fcmEndpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
+      const idempotencyKey = payload.idempotency_key;
 
       let sent = 0;
+      let skipped = 0;
+      let transientFailures = 0;
       const invalidTokenIds: string[] = [];
 
+      async function recordDeviceAttemptStatus(
+        deviceTokenId: string,
+        status: 'sent' | 'failed' | 'unregistered',
+      ): Promise<boolean> {
+        if (!idempotencyKey) return true;
+        const { error: updateErr } = await supabase
+          .from('push_delivery_attempts')
+          .update({
+            status,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('idempotency_key', idempotencyKey)
+          .eq('device_token_id', deviceTokenId);
+        return !updateErr;
+      }
+
       for (const row of allowedTokens) {
+        if (idempotencyKey) {
+          const { data: claimed, error: claimErr } = await supabase.rpc(
+            'claim_push_delivery_attempt',
+            {
+              p_idempotency_key: idempotencyKey,
+              p_device_token_id: row.id,
+            },
+          );
+          if (claimErr) {
+            transientFailures += 1;
+            continue;
+          }
+          if (claimed !== true) {
+            skipped += 1;
+            continue;
+          }
+        }
+
         try {
           const res = await fetch(fcmEndpoint, {
             method: 'POST',
@@ -590,15 +644,31 @@ if (import.meta.main) {
             }),
           });
           if (res.ok) {
-            sent += 1;
+            const persisted = await recordDeviceAttemptStatus(row.id, 'sent');
+            if (persisted) {
+              sent += 1;
+            } else {
+              transientFailures += 1;
+            }
           } else {
             const errBody = await res.json().catch(() => null);
             if (isFcmTokenUnregisteredOrInvalid(errBody)) {
               invalidTokenIds.push(row.id);
+              const persisted = await recordDeviceAttemptStatus(
+                row.id,
+                'unregistered',
+              );
+              if (!persisted) {
+                transientFailures += 1;
+              }
+            } else {
+              transientFailures += 1;
+              await recordDeviceAttemptStatus(row.id, 'failed');
             }
           }
         } catch {
-          // Continue delivering to remaining tokens if one request fails transiently.
+          transientFailures += 1;
+          await recordDeviceAttemptStatus(row.id, 'failed');
         }
       }
 
@@ -609,17 +679,23 @@ if (import.meta.main) {
           .in('id', invalidTokenIds);
       }
 
-      // If there were active tokens and none succeeded nor were permanently
-      // invalid, return 502 without marking deduplicated so webhook retries work.
+      // Return 502 if any device failed transiently (when idempotency_key is
+      // active so callers retry only failed devices) or if all active tokens
+      // failed transiently.
       if (
-        allowedTokens.length > 0 &&
-        sent === 0 &&
-        invalidTokenIds.length === 0
+        (idempotencyKey && transientFailures > 0) ||
+        (allowedTokens.length > 0 &&
+          sent === 0 &&
+          skipped === 0 &&
+          invalidTokenIds.length === 0)
       ) {
         return jsonResponse(502, {
-          error: 'Push delivery failed for all target tokens',
+          error: 'Push delivery failed for one or more target tokens',
           targeted: allowedTokens.length,
-          sent: 0,
+          sent,
+          skipped,
+          failed: transientFailures,
+          deactivated_tokens: invalidTokenIds.length,
         });
       }
 
@@ -628,6 +704,7 @@ if (import.meta.main) {
       return jsonResponse(200, {
         targeted: allowedTokens.length,
         sent,
+        skipped,
         deactivated_tokens: invalidTokenIds.length,
       });
     } catch {

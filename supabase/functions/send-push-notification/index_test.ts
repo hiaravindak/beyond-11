@@ -160,3 +160,26 @@ Deno.test('webhook deduplication only suppresses after successful processing', (
     throw new Error('Processed webhook ID should be deduplicated on retry');
   }
 });
+
+Deno.test('validates optional idempotency_key cleanly without breaking legacy payloads', () => {
+  const withKey = validatePayload({
+    type: 'match_scheduled',
+    title: 'Match Reminder',
+    body: 'Tomorrow at 7 AM',
+    reference_id: 'match_1',
+    idempotency_key: '  reminder:match_1:1_day:2027-01-01  ',
+  });
+  if (!withKey.ok || withKey.value.idempotency_key !== 'reminder:match_1:1_day:2027-01-01') {
+    throw new Error('Expected trimmed idempotency_key');
+  }
+
+  const emptyKey = validatePayload({
+    type: 'match_scheduled',
+    title: 'Match Reminder',
+    body: 'Tomorrow at 7 AM',
+    idempotency_key: '   ',
+  });
+  if (emptyKey.ok) {
+    throw new Error('Empty idempotency_key must be rejected');
+  }
+});
